@@ -32,6 +32,9 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.Saver
@@ -55,6 +58,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,18 +72,31 @@ import kotlinx.coroutines.launch
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 
 class MainActivity : PlaybackActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { val model = mainModel; BiliTheme(model.theme) {
-            CompositionLocalProvider(LocalInterfaceHdr provides model.interfaceHdr) { BiliApp(model) }
-        } }
+        setContent {
+            val model = mainModel
+            val style = parseUiStyle(model.uiStyle)
+            val glass = GlassConfig(model.glassTransparency, model.glassBlur, model.glassRefraction)
+            val backdropBlur = remember { BackdropBlurState() }
+            BiliTheme(model.theme, style) {
+                CompositionLocalProvider(
+                    LocalInterfaceHdr provides model.interfaceHdr,
+                    LocalUiStyle provides style,
+                    LocalGlassConfig provides glass,
+                    LocalBackdropBlur provides backdropBlur
+                ) { BiliApp(model) }
+            }
+        }
     }
 }
 
-@Composable fun BiliTheme(mode: String, content: @Composable () -> Unit) {
+@Composable fun BiliTheme(mode: String, uiStyle: UiStyle = UiStyle.Classic, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val themeActivity = LocalActivity.current
     val dark = mode == "system" && isSystemInDarkTheme()
@@ -96,8 +113,15 @@ class MainActivity : PlaybackActivity() {
             primaryContainer = Color(0xFFE9EFF5), onPrimaryContainer = Color(0xFF20394F),
             secondary = Color(0xFF526575), onSecondaryContainer = Color(0xFF20394F),
             background = Color.White, surface = Color.White, surfaceContainer = Color(0xFFF5F6F8),
-            surfaceContainerLow = Color(0xFFF8F9FB), secondaryContainer = Color(0xFFE9EFF5))
-        Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            surfaceContainerLow = Color(0xFFF5F6F8), secondaryContainer = Color(0xFFE9EFF5))
+        Build.VERSION.SDK_INT >= 31 -> {
+            val dynamic = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            if (uiStyle == UiStyle.Liquid) {
+                if (dark) dynamic.copy(background = Color(0xFF000000), surface = Color(0xFF000000))
+                else dynamic.copy(background = Color(0xFFFFFFFF), surface = Color(0xFFFFFFFF))
+            } else dynamic
+        }
+        uiStyle == UiStyle.Liquid -> liquidColorScheme(dark)
         dark -> darkColorScheme(primary = Color(0xFFA1C9F2), background = Color(0xFF101418), surface = Color(0xFF101418))
         else -> lightColorScheme(primary = Color(0xFF426887), background = Color(0xFFF8FAFC), surface = Color(0xFFF8FAFC))
     }
@@ -131,6 +155,7 @@ enum class Destination(val label: String, val icon: ImageVector) {
     var library by rememberSaveable { mutableStateOf<String?>(null) }
     var dynamicRoutes by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var settings by rememberSaveable { mutableStateOf(false) }
+    var glassSettingsOpen by rememberSaveable { mutableStateOf(false) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var input by rememberSaveable { mutableStateOf("") }
     var loginOpen by rememberSaveable { mutableStateOf(false) }
@@ -147,8 +172,9 @@ enum class Destination(val label: String, val icon: ImageVector) {
     LaunchedEffect(minimized) { if (minimized) coverTransition.cancel() }
     val playerVisible = (selected != null || selectedLive != null) && !loginOpen && webUrl == null && (selectedAuthor == null || authorBehindVideo)
     SideEffect { activity?.videoPageVisible(playerVisible) }
-    val openVideo: (Video) -> Unit = { engine.clearQueue(); engine.restoreFromMini(); selectedLive = null; coverTransition.start(it); videoStack.open(it); model.record(it) }
-    val openRelated: (Video) -> Unit = { if (videoStack.current?.video?.id != it.id) { engine.clearQueue(); coverTransition.start(it); videoStack.push(it); model.record(it) } }
+    val predictedPlayerBounds = remember { arrayOf<Rect?>(null) }
+    val openVideo: (Video) -> Unit = { engine.clearQueue(); engine.restoreFromMini(); selectedLive = null; coverTransition.start(it, predictedPlayerBounds[0]); videoStack.open(it); model.record(it) }
+    val openRelated: (Video) -> Unit = { if (videoStack.current?.video?.id != it.id) { engine.clearQueue(); coverTransition.start(it, predictedPlayerBounds[0]); videoStack.push(it); model.record(it) } }
     LaunchedEffect(engine.queue.current?.id) {
         engine.queue.current?.let { video ->
             selectedLive = null
@@ -157,7 +183,7 @@ enum class Destination(val label: String, val icon: ImageVector) {
     }
     val playQueue: (List<Video>, Video) -> Unit = { videos, video ->
         engine.restoreFromMini(); selectedLive = null; engine.startQueue(videos, video.id)
-        if (videoStack.current?.video?.id != video.id) { coverTransition.start(video); videoStack.open(video); model.record(video) }
+        if (videoStack.current?.video?.id != video.id) { coverTransition.start(video, predictedPlayerBounds[0]); videoStack.open(video); model.record(video) }
     }
     val backVideo: () -> Unit = { coverTransition.cancel(); engine.clearQueue(); videoStack.pop() }
     // Dismiss only the playback layer. The page under it owns its own navigation.
@@ -199,26 +225,70 @@ enum class Destination(val label: String, val icon: ImageVector) {
         }
     }
     val closeWeb = { webUrl = null; webLogin = false; model.refreshAccount(); Unit }
+    val backdropBlur = LocalBackdropBlur.current
+    RegisterBackdropBlur((settings || glassSettingsOpen) && !engine.pipPresentation)
     CompositionLocalProvider(LocalCoverTransition provides coverTransition, LocalAuthorAvatars provides model.authorAvatars,
         LocalWatchLaterAction provides { video -> if (model.account == null) loginOpen = true else model.watchLater.add(video) }) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).semantics { testTagsAsResourceId = true }) {
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .backdropDepthBlur((backdropBlur?.blurred == true) && !engine.pipPresentation)
+            .semantics { testTagsAsResourceId = true }
+    ) {
     val screenWidth = maxWidth; val screenHeight = maxHeight
     val miniTopInset = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
+    SideEffect {
+        with(density) {
+            val w = screenWidth.toPx()
+            val h = screenHeight.toPx()
+            val topBar = miniTopInset.toPx() + 64.dp.toPx()
+            val wide = useSideBySidePlayer(screenWidth.value.toInt(), screenHeight.value.toInt())
+            predictedPlayerBounds[0] = if (wide) {
+                Rect(0f, topBar, w * 0.62f, h)
+            } else {
+                val ph = (w * 9f / 16f).coerceAtMost((h - topBar).coerceAtLeast(1f))
+                Rect(0f, topBar, w, topBar + ph)
+            }
+        }
+    }
+    val showHomeVeil = coverTransition.flight != null || engine.miniDragProgress > 0.001f || returningHome
     PredictiveBackSurface(enabled = (selected == null || minimized) && selectedLive == null && dynamicRoutes.isEmpty() && webUrl == null && library == null && !loginOpen && !settings && (searchOpen || tab != 1), resetKey = tab to searchOpen, retainedDestination = true, onBack = {
         if (searchOpen) { searchOpen = false; input = ""; model.search("") } else tab = 1
     }) {
-        HomeShell(model, tab, { tab = it }, openVideo, openLive, { loginOpen = true }, openWeb, { library = it }, { settings = true },
-            searchOpen, { searchOpen = it }, input, { input = it }, onBottomBarHeight = { if (!engine.pipPresentation) bottomBarHeight = with(density) { it.toDp() } }, openDynamic = openDynamic)
+        HomeShell(
+            model, tab, { tab = it }, openVideo, openLive, { loginOpen = true }, openWeb, { library = it }, { settings = true },
+            searchOpen, { searchOpen = it }, input, { input = it },
+            onBottomBarHeight = { if (!engine.pipPresentation) bottomBarHeight = with(density) { it.toDp() } },
+            openDynamic = openDynamic,
+            showGestureBlurVeil = showHomeVeil,
+            gestureBlurAlpha = {
+                when {
+                    engine.miniDragProgress > 0.001f -> (1f - engine.miniDragProgress).coerceIn(0f, 1f)
+                    returningHome -> (1f - homeExit.value).coerceIn(0f, 1f)
+                    coverTransition.flight != null -> coverTransition.progress.coerceIn(0f, 1f)
+                    else -> 0f
+                }
+            }
+        )
     }
     AnimatedOverlayRoute(library) { currentLibrary ->
         PredictiveBackSurface(enabled = library != null, onBack = { library = null }) {
-            Scaffold(topBar = {
-                TopAppBar(title = { Text(currentLibrary) }, navigationIcon = { IconButton(onClick = { library = null }) { InterfaceIcon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") } })
-            }) { padding -> Box(Modifier.fillMaxSize().padding(padding)) {
-                if (currentLibrary == "稍后再看") WatchLaterScreen(model, playQueue)
-                else if (currentLibrary in setOf("账号收藏夹", "已点赞的视频", "已投币的视频")) AccountLibraryScreen(currentLibrary, model, openVideo)
-                else LibraryScreen(currentLibrary, model, openVideo)
-            } }
+            val libraryHaze = remember { HazeState() }
+            val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().hazeSource(libraryHaze).background(MaterialTheme.colorScheme.background)) {
+                    if (currentLibrary == "稍后再看") WatchLaterScreen(model, playQueue, topPadding = topInset)
+                    else if (currentLibrary in setOf("账号收藏夹", "已点赞的视频", "已投币的视频")) AccountLibraryScreen(currentLibrary, model, openVideo, topPadding = topInset)
+                    else LibraryScreen(currentLibrary, model, openVideo, topPadding = topInset)
+                }
+                OolongFloatingOverlayTopBar(
+                    title = currentLibrary,
+                    haze = libraryHaze,
+                    onBack = { library = null },
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+            }
         }
     }
     AnimatedOverlayRoute(dynamicRoutes.lastOrNull()) { id -> key("dynamic-$id") {
@@ -336,16 +406,70 @@ enum class Destination(val label: String, val icon: ImageVector) {
     Box(Modifier.fillMaxSize().zIndex(3f)) { CoverFlightOverlay(coverTransition) }
     }
     }
-    if (settings && !engine.pipPresentation) ModalBottomSheet(onDismissRequest = { settings = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 36.dp).semantics { testTagsAsResourceId = true }) {
-            Text("让界面，成为你的风格", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            Text("外观设置", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (settings && !engine.pipPresentation) ModalBottomSheet(
+        onDismissRequest = { settings = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = liquidSheetContainerColor(),
+        scrimColor = liquidSheetScrimColor(),
+        dragHandle = null
+    ) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 700.dp)) {
+        OolongSheetHeader(title = "外观与播放设置", onClose = { settings = false })
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp)
+                .padding(top = 16.dp, bottom = 36.dp)
+                .semantics { testTagsAsResourceId = true }
+        ) {
+            Text("玻璃与材质", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(10.dp))
+            LiquidSegmentedControl(
+                options = listOf("液态玻璃 · Oolong", "经典磨砂"),
+                selectedIndex = if (model.uiStyle == "classic") 1 else 0,
+                onSelect = { model.updateUiStyle(if (it == 0) "liquid" else "classic") },
+                modifier = Modifier.fillMaxWidth().testTag("ui_style_switcher"),
+                height = 42.dp
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (model.uiStyle == "classic") "经典均匀毛玻璃材质与 Material 3 色板" else "参考 Oolong 光学边缘折射液态玻璃，无高光描边，支持安卓动态取色",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            AnimatedVisibility(visible = model.uiStyle != "classic") {
+                Surface(
+                    onClick = { glassSettingsOpen = true },
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = liquidCardBorder(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp).testTag("open_glass_settings")
+                ) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        InterfaceIcon(Icons.Rounded.BlurOn, null, tint = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                            Text("液态玻璃通透度与折射设置", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "通透度 ${(model.glassTransparency * 100).toInt()}%  ·  模糊 ${model.glassBlur.toInt()} dp  ·  折射 ${(model.glassRefraction * 100).toInt()}%",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        InterfaceIcon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
             Spacer(Modifier.height(20.dp))
+            Text("明暗配色", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(10.dp))
             listOf("system" to "跟随系统 · 原生取色", "white" to "纯白 · 清爽明亮").forEach { (key, title) ->
                 val selectedTheme = model.theme == key
                 val containerColor by animateColorAsState(if (selectedTheme) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow, tween(200), label = "theme option")
                 Surface(onClick = { model.updateTheme(key) }, shape = RoundedCornerShape(20.dp), color = containerColor,
+                    border = if (isLiquidStyle()) liquidCardBorder() else null,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         InterfaceIcon(if (key == "system") Icons.Rounded.Palette else Icons.Rounded.LightMode, null)
@@ -362,20 +486,20 @@ enum class Destination(val label: String, val icon: ImageVector) {
             DanmakuSettings(model)
             Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) { Text("小窗拖动"); Text("允许拖动应用内小窗，关闭后保留当前位置", style = MaterialTheme.typography.bodySmall) }
-                Switch(model.miniDragging, model::updateMiniDragging, Modifier.testTag("mini_dragging"))
+                AdaptiveSwitch(model.miniDragging, model::updateMiniDragging, Modifier.testTag("mini_dragging"))
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("首页双排排列", Modifier.weight(1f)); Switch(model.doubleColumn, model::updateDoubleColumn)
+                Text("首页双排排列", Modifier.weight(1f)); AdaptiveSwitch(model.doubleColumn, model::updateDoubleColumn)
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(end = 12.dp)) {
                     Text("界面 HDR 显示")
                     Text("Android 14 及以上为标题、图标、导航与操作按钮添加 HDR 高光；视频 HDR 独立输出", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(model.interfaceHdr, model::updateInterfaceHdr, Modifier.testTag("interface_hdr"))
+                AdaptiveSwitch(model.interfaceHdr, model::updateInterfaceHdr, Modifier.testTag("interface_hdr"))
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("左右滑动调整进度", Modifier.weight(1f)); Switch(model.horizontalSeek, model::updateHorizontalSeek)
+                Text("左右滑动调整进度", Modifier.weight(1f)); AdaptiveSwitch(model.horizontalSeek, model::updateHorizontalSeek)
             }
             var qualityMenu by remember { mutableStateOf(false) }
             Box(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
@@ -390,14 +514,27 @@ enum class Destination(val label: String, val icon: ImageVector) {
                     Text("画质变更提醒")
                     Text("打开视频时，提示首选画质的自动调整", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(model.qualityChangeNotice, model::updateQualityChangeNotice, Modifier.testTag("quality_change_notice"))
+                AdaptiveSwitch(model.qualityChangeNotice, model::updateQualityChangeNotice, Modifier.testTag("quality_change_notice"))
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("离开应用时小窗播放", Modifier.weight(1f)); Switch(model.pipEnabled, model::updatePipEnabled)
+                Text("离开应用时小窗播放", Modifier.weight(1f)); AdaptiveSwitch(model.pipEnabled, model::updatePipEnabled)
             }
             Spacer(Modifier.height(16.dp))
             Text("BiliFlow ${BuildConfig.VERSION_NAME} · 非官方客户端", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        }
+    }
+    if (glassSettingsOpen && !engine.pipPresentation) {
+        GlassSettingsDialog(
+            transparency = model.glassTransparency,
+            blurDp = model.glassBlur,
+            refraction = model.glassRefraction,
+            onTransparencyChange = model::updateGlassTransparency,
+            onBlurChange = model::updateGlassBlur,
+            onRefractionChange = model::updateGlassRefraction,
+            onReset = model::resetGlassConfig,
+            onDismiss = { glassSettingsOpen = false }
+        )
     }
 }
 
@@ -421,8 +558,12 @@ enum class Destination(val label: String, val icon: ImageVector) {
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(model.feedMessage) { model.feedMessage?.let { snack.showSnackbar(it); model.clearFeedMessage() } }
     LaunchedEffect(listState, model.doubleColumn) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.filter { it.startsWith("BV") } }
-            .collect { model.markRecommendationsSeen(it) }
+        snapshotFlow { listState.firstVisibleItemIndex to model.feed.videos.size }
+            .distinctUntilChanged()
+            .collect {
+                val ids = listState.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.takeIf { k -> k.startsWith("BV") } }
+                if (ids.isNotEmpty()) model.markRecommendationsSeen(ids)
+            }
     }
     LaunchedEffect(listState) {
         snapshotFlow {
@@ -430,27 +571,55 @@ enum class Destination(val label: String, val icon: ImageVector) {
             if (feed.loading || feed.error != null || !feed.more || feed.videos.isEmpty()) {
                 null
             } else {
-                val tail = feed.videos.takeLast(4)
-                feed.page.takeIf {
-                    listState.layoutInfo.visibleItemsInfo.any { item -> tail.any { it.id == item.key } }
-                }
+                val first = listState.firstVisibleItemIndex
+                val total = feed.videos.size
+                feed.page.takeIf { total > 0 && first + 8 >= total }
             }
-        }.collect { page ->
+        }.distinctUntilChanged().collect { page ->
             if (page != null) model.loadFeed(true)
         }
     }
     Box(Modifier.fillMaxSize()) {
-    LazyVerticalStaggeredGrid(columns = StaggeredGridCells.Fixed(columns), state = listState, modifier = Modifier.testTag("video_feed_page_${state.page}_count_${state.videos.size}"), contentPadding = PaddingValues(start = if (compact) 12.dp else 0.dp, end = if (compact) 12.dp else 0.dp, top = topPadding + 8.dp, bottom = 108.dp), verticalItemSpacing = 16.dp, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        item(span = StaggeredGridItemSpan.FullLine) {
-            Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !model.popularMode && model.query.isBlank(), onClick = { model.search("") }, label = { Text("推荐") })
-                FilterChip(selected = model.popularMode, onClick = model::showPopular, label = { Text("热门") })
-                if (!model.appAuthorized) SuggestionChip(onClick = onLogin, label = { Text(if (model.account == null) "登录账号" else "完成授权") }, icon = { InterfaceIcon(Icons.Rounded.PersonOutline, null, Modifier.size(16.dp)) })
+    val refreshState = rememberPullToRefreshState()
+    var pullRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(state.loading) { if (!state.loading) pullRefreshing = false }
+    val refreshing = pullRefreshing && state.loading
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = { pullRefreshing = true; model.loadFeed(false) },
+        state = refreshState,
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = refreshState,
+                isRefreshing = refreshing,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = topPadding)
+            )
+        },
+        modifier = Modifier.fillMaxSize()
+    ) {
+    LazyVerticalStaggeredGrid(columns = StaggeredGridCells.Fixed(columns), state = listState, modifier = Modifier.blurPulse(Triple(model.popularMode, model.query, model.account?.id), maxBlur = 7.dp, durationMs = 250).testTag("video_feed_page_${state.page}_count_${state.videos.size}"), contentPadding = PaddingValues(start = if (compact) 12.dp else 0.dp, end = if (compact) 12.dp else 0.dp, top = topPadding + 6.dp, bottom = 112.dp), verticalItemSpacing = if (compact) 12.dp else 0.dp, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!model.appAuthorized) item(span = StaggeredGridItemSpan.FullLine) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 4.dp else 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    onClick = onLogin,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        InterfaceIcon(Icons.Rounded.PersonOutline, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text(if (model.account == null) "登录账号解锁个性化推荐" else "完成 App 授权解锁账号推荐", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
+                    }
+                }
             }
         }
         items(state.videos.size, key = { state.videos[it].id }, contentType = { "video" }) { index ->
             val video = state.videos[index]
-            VideoCard(video, { onVideo(video) }, compact = compact, onDislike = if (model.query.isBlank() && !model.popularMode) { { model.dislike(video) } } else null, modifier = Modifier.animateItem())
+            val canDislike = model.query.isBlank() && !model.popularMode
+            val openCard = remember(video.id, onVideo) { { onVideo(video) } }
+            val dislikeCard = remember(video.id, canDislike, model) {
+                if (canDislike) { { model.dislike(video) } } else null
+            }
+            VideoCard(video, openCard, compact = compact, onDislike = dislikeCard)
         }
         if (state.loading) item(span = StaggeredGridItemSpan.FullLine) { LoadingCards(state.videos.isEmpty(), compact = compact) }
         if (state.error != null) item(span = StaggeredGridItemSpan.FullLine) {
@@ -463,6 +632,7 @@ enum class Destination(val label: String, val icon: ImageVector) {
             else if (!state.more) Text("已经看到这里的全部内容", Modifier.fillMaxWidth().padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
     }
+    }
     SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).padding(bottom = 100.dp))
     }
 }
@@ -472,11 +642,22 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
 
 @Composable fun Cover(url: String, title: String, modifier: Modifier = Modifier, crossfade: Boolean = true) {
     val context = LocalContext.current
-    val request = remember(context, url, crossfade) { ImageRequest.Builder(context).data(url).addHeader("Referer", "https://www.bilibili.com/").crossfade(if (crossfade) 220 else 0).build() }
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-        InterfaceIcon(Icons.Rounded.PlayCircleOutline, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .35f))
-        AsyncImage(model = request,
-            contentDescription = title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    val request = remember(context, url, crossfade) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .addHeader("Referer", "https://www.bilibili.com/")
+            .precision(coil.size.Precision.INEXACT)
+            .allowRgb565(true)
+            .crossfade(if (crossfade) 140 else 0)
+            .build()
+    }
+    Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+        AsyncImage(
+            model = request,
+            contentDescription = title,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop
+        )
     }
 }
 
@@ -488,31 +669,90 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
     val coverCoordinates = remember(video.id) { arrayOfNulls<LayoutCoordinates>(1) }
     var menu by remember(video.id) { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
-    Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier.padding(horizontal = if (compact) 0.dp else 20.dp).fillMaxWidth().pressScale(interactionSource).clip(RoundedCornerShape(22.dp)).combinedClickable(
-            interactionSource = interactionSource,
-            indication = LocalIndication.current,
-            onClick = { anchor.bounds = coverCoordinates[0]?.takeIf { it.isAttached }?.boundsInRoot(); transition?.capture(video, anchor.bounds); onClick() },
-            onLongClick = { menu = true }
-        )) {
-        Column {
-            Box(Modifier.graphicsLayer { alpha = if (transition?.flight?.let { it.video.id == video.id && it.from == anchor.bounds } == true) 0f else 1f }) {
-                Cover(video.cover, video.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f).onPlaced { coverCoordinates[0] = it })
-                if (compact) Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(30.dp)) { VideoAuthorAvatar(video, Modifier.fillMaxSize()) }
-                Surface(color = Color.Black.copy(alpha = .68f), shape = RoundedCornerShape(7.dp), modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)) {
-                    Text(video.duration, color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val triggerOpen: () -> Unit = {
+        anchor.bounds = coverCoordinates[0]?.takeIf { it.isAttached }?.boundsInRoot()
+        transition?.capture(video, anchor.bounds, topCornerDp = 16f, bottomCornerDp = if (compact) 0f else 16f)
+        onClick()
+    }
+    val hideForFlight = transition?.flight?.let { it.video.id == video.id && it.from == anchor.bounds } == true
+    val badgeBg = Color.Black.copy(alpha = .56f)
+    if (!compact) {
+        // Oolong editorial open feed item: clean author bar, bold title, rounded 16:9 cover, hairline divider
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    onClick = triggerOpen,
+                    onLongClick = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); menu = true }
+                )
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(34.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                        VideoAuthorAvatar(video, Modifier.fillMaxSize())
+                    }
+                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                        Text(video.author, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                        Text(remember(video.views) { "${count(video.views)} 次观看" }, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Box {
+                        IconButton(onClick = { menu = true }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.MoreVert, "更多选项", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (menu) {
+                            DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
+                                watchLater?.let { add -> DropdownMenuItem(text = { Text("稍后再看") }, onClick = { menu = false; add(video) }) }
+                                if (onDislike != null) DropdownMenuItem(text = { Text("不感兴趣") }, onClick = { menu = false; onDislike() })
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(video.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp)
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.clip(RoundedCornerShape(16.dp)).then(if (hideForFlight) Modifier.graphicsLayer { alpha = 0f } else Modifier)) {
+                    Cover(video.cover, video.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f).onPlaced { coverCoordinates[0] = it })
+                    Box(Modifier.align(Alignment.BottomEnd).padding(9.dp).clip(RoundedCornerShape(8.dp)).background(badgeBg)) {
+                        Text(video.duration, color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
+                    }
                 }
             }
-            Row(Modifier.padding(if (compact) 8.dp else 14.dp), verticalAlignment = Alignment.Top) {
-                if (!compact) Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.size(36.dp)) {
-                    VideoAuthorAvatar(video, Modifier.fillMaxSize())
-                }
-                Column(Modifier.weight(1f).padding(start = if (compact) 0.dp else 11.dp)) {
-                    Text(video.title, maxLines = if (compact) 4 else 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(7.dp))
-                    Text(remember(video.author, video.views) { "${video.author}  ·  ${count(video.views)} 次观看" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), modifier = Modifier.padding(horizontal = 16.dp))
+        }
+        return
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = triggerOpen,
+                onLongClick = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); menu = true }
+            )
+    ) {
+        Box(if (hideForFlight) Modifier.graphicsLayer { alpha = 0f } else Modifier) {
+            Cover(video.cover, video.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f).onPlaced { coverCoordinates[0] = it })
+            Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(26.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer)) {
+                VideoAuthorAvatar(video, Modifier.fillMaxSize())
+            }
+            Box(Modifier.align(Alignment.BottomEnd).padding(7.dp).clip(RoundedCornerShape(8.dp)).background(badgeBg)) {
+                Text(video.duration, color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+            }
+        }
+        Row(Modifier.padding(9.dp), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f)) {
+                Text(video.title, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(6.dp))
+                Text(remember(video.author, video.views) { "${video.author} · ${count(video.views)}" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (menu) {
+                DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
                     watchLater?.let { add -> DropdownMenuItem(text = { Text("稍后再看") }, onClick = { menu = false; add(video) }) }
                     if (onDislike != null) DropdownMenuItem(text = { Text("不感兴趣") }, onClick = { menu = false; onDislike() })
                 }
@@ -561,36 +801,144 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
 
 @Composable fun ProfileScreen(model: MainViewModel, library: (String) -> Unit, settings: () -> Unit, login: () -> Unit) {
     var confirmLogout by remember { mutableStateOf(false) }
+    RegisterBackdropBlur(confirmLogout)
+    val favPress = remember { MutableInteractionSource() }
+    val histPress = remember { MutableInteractionSource() }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 128.dp)) {
-        Spacer(Modifier.height(20.dp))
-        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(26.dp)) {
-                if (model.account != null) AsyncImage(model.account!!.avatar, "账号头像", Modifier.size(54.dp).clip(CircleShape))
-                else InterfaceIcon(Icons.Rounded.AccountCircle, null, Modifier.size(50.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                Spacer(Modifier.height(18.dp))
-                Text(model.account?.name ?: "你好，探索者", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                Spacer(Modifier.height(8.dp))
-                Text("每一份热爱，都值得收藏。", color = MaterialTheme.colorScheme.onPrimaryContainer)
-                Spacer(Modifier.height(20.dp))
-                Text("${model.favorites.size} 个收藏     ${model.history.size} 条足迹", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                Spacer(Modifier.height(14.dp))
-                if (!model.appAuthorized) Button(onClick = login) { Text(if (model.account == null) "登录哔哩哔哩" else "完成 App 推荐授权") }
-                else Text("App 授权已连接 · 首页使用账号推荐", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+        // Oolong-style minimal top-right action row
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { model.updateTheme(if (model.theme == "white") "system" else "white") }) {
+                InterfaceIcon(if (model.theme == "white") Icons.Rounded.LightMode else Icons.Rounded.DarkMode, "切换明暗主题", Modifier.size(23.dp))
+            }
+            IconButton(onClick = settings) {
+                InterfaceIcon(Icons.Rounded.Tune, "外观设置", Modifier.size(23.dp))
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        // Oolong-style bold left username + right 66dp circular avatar
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(enabled = !model.appAuthorized, onClick = login)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                Text(
+                    model.account?.name ?: "你好，探索者",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontSize = 27.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (model.appAuthorized) "App 授权已连接" else if (model.account == null) "点击登录哔哩哔哩" else "点击完成 App 授权",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (model.appAuthorized) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
+                    )
+                    if (!model.appAuthorized) {
+                        InterfaceIcon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.size(66.dp)) {
+                if (model.account != null) AsyncImage(model.account!!.avatar, "账号头像", Modifier.fillMaxSize().clip(CircleShape), contentScale = ContentScale.Crop)
+                else Box(contentAlignment = Alignment.Center) { InterfaceIcon(Icons.Rounded.AccountCircle, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }
+        Spacer(Modifier.height(22.dp))
+        // Oolong-style big bold numeral stats
+        Row(horizontalArrangement = Arrangement.spacedBy(34.dp)) {
+            Column(Modifier.clickable { library("我的收藏") }) {
+                Text("${model.favorites.size}", fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Spacer(Modifier.height(2.dp))
+                Text("收藏", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Column(Modifier.clickable { library("观看历史") }) {
+                Text("${model.history.size}", fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Spacer(Modifier.height(2.dp))
+                Text("足迹", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Column(Modifier.clickable { if (model.account == null) login() else library("稍后再看") }) {
+                Text("${model.watchLater.entries.size}", fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Spacer(Modifier.height(2.dp))
+                Text("稍后再看", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         Spacer(Modifier.height(24.dp))
-        MenuRow(Icons.Rounded.BookmarkBorder, "我的收藏", "保存在此设备", { library("我的收藏") })
-        MenuRow(Icons.Rounded.WatchLater, "稍后再看", "账号同步 · 播放列表", { if (model.account == null) login() else library("稍后再看") })
-        MenuRow(Icons.Rounded.Folder, "账号收藏夹", "查看账号创建的收藏夹", { if (model.account == null) login() else library("账号收藏夹") })
-        MenuRow(Icons.Rounded.ThumbUp, "已点赞的视频", "查看账号点赞记录", { if (model.account == null) login() else library("已点赞的视频") })
-        MenuRow(Icons.Rounded.Paid, "已投币的视频", "查看账号投币记录", { if (model.account == null) login() else library("已投币的视频") })
-        MenuRow(Icons.Rounded.History, "观看历史", "最近浏览的 100 个视频", { library("观看历史") })
-        MenuRow(Icons.Rounded.Palette, "外观与主题", if (model.theme == "white") "纯白主题" else "跟随系统 · 原生取色", settings)
-        if (model.account != null) MenuRow(Icons.Rounded.Logout, "退出登录", "移除此设备上的账号会话", { confirmLogout = true })
+        // Oolong-style side-by-side rounded shortcut cards
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Surface(
+                onClick = { library("我的收藏") },
+                interactionSource = favPress,
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.weight(1f).pressScale(favPress, 0.965f)
+            ) {
+                Column(Modifier.padding(18.dp)) {
+                    InterfaceIcon(Icons.Rounded.BookmarkBorder, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
+                    Spacer(Modifier.height(14.dp))
+                    Text("我的收藏", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (model.favorites.isEmpty()) "保存在此设备" else "${model.favorites.size} 个本地收藏",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Surface(
+                onClick = { library("观看历史") },
+                interactionSource = histPress,
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.weight(1f).pressScale(histPress, 0.965f)
+            ) {
+                Column(Modifier.padding(18.dp)) {
+                    InterfaceIcon(Icons.Rounded.History, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
+                    Spacer(Modifier.height(14.dp))
+                    Text("观看历史", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        model.history.firstOrNull()?.title ?: "暂无观看记录",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(22.dp))
+        // Oolong-style open monochrome rows (no heavy boxes)
+        OolongPlainRow(Icons.Rounded.WatchLater, "稍后再看", onClick = { if (model.account == null) login() else library("稍后再看") })
+        OolongPlainRow(Icons.Rounded.Folder, "账号收藏夹", onClick = { if (model.account == null) login() else library("账号收藏夹") })
+        OolongPlainRow(Icons.Rounded.ThumbUp, "已点赞的视频", onClick = { if (model.account == null) login() else library("已点赞的视频") })
+        OolongPlainRow(Icons.Rounded.Paid, "已投币的视频", onClick = { if (model.account == null) login() else library("已投币的视频") })
+        Spacer(Modifier.height(18.dp))
+        OolongPlainRow(
+            Icons.Rounded.Palette,
+            "外观与液态玻璃",
+            trailingText = if (model.uiStyle == "classic") "经典磨砂" else "液态玻璃",
+            onClick = settings
+        )
+        if (model.account != null) {
+            OolongPlainRow(
+                Icons.Rounded.Logout,
+                "退出登录",
+                onClick = { confirmLogout = true },
+                tint = MaterialTheme.colorScheme.error
+            )
+        }
         model.accountError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)) }
-        Spacer(Modifier.height(24.dp))
-        Text("BiliFlow", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text("轻盈、专注，让内容回到中心。\n非官方客户端 · ${BuildConfig.VERSION_NAME}\n本地收藏与账号收藏分开保存。", modifier = Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(28.dp))
+        Text("BiliFlow · ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (confirmLogout) AlertDialog(onDismissRequest = { confirmLogout = false }, title = { Text("退出此账号？") }, text = { Text("本地收藏和历史会保留。") },
         confirmButton = { TextButton(onClick = { model.logout(); confirmLogout = false }) { Text("退出登录") } }, dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("取消") } })
@@ -610,10 +958,11 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
     }
 }
 
-@Composable fun LibraryScreen(title: String, model: MainViewModel, open: (Video) -> Unit) {
+@Composable fun LibraryScreen(title: String, model: MainViewModel, open: (Video) -> Unit, topPadding: Dp = 12.dp) {
     val videos = if (title == "我的收藏") model.favorites else model.history
     var confirm by remember { mutableStateOf(false) }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+    RegisterBackdropBlur(confirm)
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(0.dp), contentPadding = PaddingValues(top = topPadding, bottom = 32.dp)) {
         if (title == "观看历史" && videos.isNotEmpty()) item { TextButton(onClick = { confirm = true }, modifier = Modifier.padding(horizontal = 20.dp)) { Text("清空观看历史") } }
         if (videos.isEmpty()) item { EmptyState(if (title == "我的收藏") Icons.Rounded.BookmarkBorder else Icons.Rounded.History,
             "这里，等待你的第一份喜欢", if (title == "我的收藏") "打开视频，点击收藏即可保存在这里" else "浏览过的视频会出现在这里") }

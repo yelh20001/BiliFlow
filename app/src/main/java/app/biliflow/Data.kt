@@ -2,7 +2,9 @@ package app.biliflow
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -26,24 +28,40 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 class BiliApplication : Application(), coil.ImageLoaderFactory {
-    override fun newImageLoader() = coil.ImageLoader.Builder(this).components {
-        if (android.os.Build.VERSION.SDK_INT >= 28) add(coil.decode.ImageDecoderDecoder.Factory())
-        else add(coil.decode.GifDecoder.Factory())
-    }.build()
+    override fun newImageLoader() = coil.ImageLoader.Builder(this)
+        .respectCacheHeaders(false)
+        .allowRgb565(true)
+        .memoryCache {
+            coil.memory.MemoryCache.Builder(this)
+                .maxSizePercent(0.25)
+                .build()
+        }
+        .components {
+            if (android.os.Build.VERSION.SDK_INT >= 28) add(coil.decode.ImageDecoderDecoder.Factory())
+            else add(coil.decode.GifDecoder.Factory())
+        }.build()
 }
 
+@Immutable
 data class Video(val id: String, val title: String, val cover: String, val author: String,
     val views: Long = 0, val duration: String = "", val description: String = "", val authorId: Long = 0, val authorFace: String = "") {
     fun json() = JSONObject().put("bvid", id).put("title", title).put("pic", cover)
         .put("author", author).put("play", views).put("duration", duration).put("desc", description).put("mid", authorId).put("upic", authorFace)
 }
+@Immutable
 data class LiveRoom(val id: Long, val title: String, val cover: String, val author: String, val online: Long)
+@Immutable
 data class Part(val cid: Long, val title: String)
+@Immutable
 data class VideoDetail(val video: Video, val parts: List<Part>, val aid: Long = 0, val authorId: Long = 0,
     val authorFace: String = "", val publishedAt: Long = 0, val likes: Long = 0, val coins: Long = 0, val collected: Long = 0, val coinLimit: Int = 2)
+@Immutable
 data class Account(val id: Long, val name: String, val avatar: String)
+@Immutable
 data class LoginQr(val url: String, val key: String)
+@Immutable
 data class QrState(val qr: LoginQr? = null, val loading: Boolean = false, val status: String = "", val expired: Boolean = false, val error: String? = null)
+@Immutable
 data class FeedState(val videos: List<Video> = emptyList(), val loading: Boolean = false,
     val error: String? = null, val page: Int = 1, val more: Boolean = true)
 
@@ -321,6 +339,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var qrState by mutableStateOf(QrState()); private set
     var popularMode by mutableStateOf(false); private set
     var theme by mutableStateOf(prefs.getString("theme", "system") ?: "system"); private set
+    var uiStyle by mutableStateOf(prefs.getString("ui_style", "liquid") ?: "liquid"); private set
+    var glassTransparency by mutableFloatStateOf(prefs.getFloat("glass_transparency_v2", 0.86f).coerceIn(0.20f, 0.96f)); private set
+    var glassBlur by mutableFloatStateOf(prefs.getFloat("glass_blur_v2", 8f).coerceIn(2f, 32f)); private set
+    var glassRefraction by mutableFloatStateOf(prefs.getFloat("glass_refraction_v2", 0.82f).coerceIn(0f, 1f)); private set
     var favorites by mutableStateOf(readList("favorites")); private set
     var history by mutableStateOf(readList("history")); private set
     var feed by mutableStateOf(FeedState()); private set
@@ -418,6 +440,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         api.cancelPending(); authorization.clear(); session.clear(); account = null; appAuthorized = false; accountError = null; query = ""; popularMode = false; loadFeed()
     }
     fun updateTheme(value: String) { theme = value; prefs.edit().putString("theme", value).apply() }
+    fun updateUiStyle(value: String) { uiStyle = value; prefs.edit().putString("ui_style", value).apply() }
+    fun updateGlassTransparency(value: Float) { val v = value.coerceIn(0.20f, 0.96f); glassTransparency = v; prefs.edit().putFloat("glass_transparency_v2", v).apply() }
+    fun updateGlassBlur(value: Float) { val v = value.coerceIn(2f, 32f); glassBlur = v; prefs.edit().putFloat("glass_blur_v2", v).apply() }
+    fun updateGlassRefraction(value: Float) { val v = value.coerceIn(0f, 1f); glassRefraction = v; prefs.edit().putFloat("glass_refraction_v2", v).apply() }
+    fun resetGlassConfig() { updateGlassTransparency(0.86f); updateGlassBlur(8f); updateGlassRefraction(0.82f) }
     fun updatePreferredQuality(value: Int) { preferredQuality = value; prefs.edit().putInt("preferred_quality", value).apply() }
     fun updateQualityChangeNotice(value: Boolean) { qualityChangeNotice = value; prefs.edit().putBoolean("quality_change_notice", value).apply() }
     fun updateMiniDragging(value: Boolean) { miniDragging = value; prefs.edit().putBoolean("mini_dragging", value).apply() }
@@ -535,7 +562,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val array = JSONArray(prefs.getString(key, "[]"))
         (0 until array.length()).map { parseVideo(array.getJSONObject(it)) }
     }.getOrDefault(emptyList())
-    private fun save(key: String, videos: List<Video>) { prefs.edit().putString(key, JSONArray(videos.map { it.json() }).toString()).apply() }
+    private fun save(key: String, videos: List<Video>) {
+        val snapshot = videos.toList()
+        viewModelScope.launch(Dispatchers.Default) {
+            val encoded = JSONArray(snapshot.map { it.json() }).toString()
+            prefs.edit().putString(key, encoded).apply()
+        }
+    }
     fun toggleFavorite(video: Video) {
         favorites = if (favorites.any { it.id == video.id }) favorites.filterNot { it.id == video.id } else listOf(video) + favorites
         save("favorites", favorites)

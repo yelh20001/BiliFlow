@@ -28,6 +28,7 @@ open class PlaybackActivity : ComponentActivity() {
     private var pipParams = PictureInPictureParams.Builder().build()
     private var pipHandoff = false
     private var stopped = false
+    private val deferredPipUpdate = Runnable { updatePip() }
     fun videoPageVisible(value: Boolean) {
         if (videoVisible == value) return
         videoVisible = value
@@ -39,17 +40,21 @@ open class PlaybackActivity : ComponentActivity() {
         val rect = Rect()
         if (view.getGlobalVisibleRect(rect) && rect.width() > 0 && rect.height() > 0 && rect != videoBounds) {
             videoBounds = rect
-            updatePip()
+            // Debounce PiP Binder IPC so fullscreen / resize animations stay locked at 120Hz.
+            window.decorView.removeCallbacks(deferredPipUpdate)
+            window.decorView.postDelayed(deferredPipUpdate, 180L)
         }
     }
     fun syncPlayerWindow() {
         if (isDestroyed || isFinishing) return
         val engine = mainModel.playback
-        engine.updateOutputDisplay(window.decorView.display)
-        val hdrUi = mainModel.interfaceHdr && window.decorView.display?.hdrCapabilities?.supportedHdrTypes?.isNotEmpty() == true
+        val display = window.decorView.display
+        engine.updateOutputDisplay(display)
+        val hdrUi = mainModel.interfaceHdr && display?.hdrCapabilities?.supportedHdrTypes?.isNotEmpty() == true
         window.colorMode = if (hdrUi) ActivityInfo.COLOR_MODE_HDR else ActivityInfo.COLOR_MODE_DEFAULT
         if (Build.VERSION.SDK_INT >= 35) window.setDesiredHdrHeadroom(if (hdrUi) 4f else 1f)
-        val refresh = if (videoVisible && engine.playing && engine.danmakuEnabled && !engine.pipPresentation && !engine.minimized) 120f else 0f
+        val maxRefresh = runCatching { display?.supportedModes?.maxOfOrNull { it.refreshRate } }.getOrNull() ?: 120f
+        val refresh = if (videoVisible && !engine.pipPresentation && !engine.minimized) maxRefresh else 0f
         window.attributes.let { params ->
             if (params.preferredRefreshRate != refresh) { params.preferredRefreshRate = refresh; window.attributes = params }
         }
@@ -149,7 +154,7 @@ open class PlaybackActivity : ComponentActivity() {
         writer.println("${prefix}BiliFlowPip transitioning=${engine.pipTransitioning} enters=${engine.pipTransitions}")
         writer.println("${prefix}BiliFlowMini minimized=${engine.minimized} position=${engine.currentPosition()}")
     }
-    override fun onDestroy() { mainModel.playback.systemStateChanged = {}; super.onDestroy() }
+    override fun onDestroy() { window.decorView.removeCallbacks(deferredPipUpdate); mainModel.playback.systemStateChanged = {}; super.onDestroy() }
 }
 
 class PipActionReceiver : BroadcastReceiver() {

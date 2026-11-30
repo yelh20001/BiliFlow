@@ -182,12 +182,11 @@ import kotlinx.coroutines.launch
 }
 
 @Composable private fun DynamicCard(post: DynamicPost, onVideo: (Video) -> Unit, onWeb: (String) -> Unit, onDynamic: (String) -> Unit, nested: Boolean = false, modifier: Modifier = Modifier) {
-    Surface(shape = RoundedCornerShape(if (nested) 16.dp else 22.dp), color = if (nested) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier.fillMaxWidth().then(if (!nested) Modifier.padding(horizontal = 16.dp) else Modifier)
-            .testTag("dynamic_card_${if (nested) "original" else if (post.original != null) "forward" else if (post.video != null) "video" else "post"}_${post.id}")) {
-        Column(Modifier.padding(16.dp)) {
+    val cardTag = "dynamic_card_${if (nested) "original" else if (post.original != null) "forward" else if (post.video != null) "video" else "post"}_${post.id}"
+    val body: @Composable () -> Unit = {
+        Column(Modifier.padding(if (nested) 14.dp else 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AsyncImage(post.avatar, "UP 主头像", Modifier.size(if (nested) 30.dp else 42.dp).clip(CircleShape))
+                AsyncImage(post.avatar, "UP 主头像", Modifier.size(if (nested) 28.dp else 38.dp).clip(CircleShape))
                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                     Text(post.author, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
                     Text(post.time, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -196,30 +195,30 @@ import kotlinx.coroutines.launch
             if (post.text.isNotBlank()) {
                 var expanded by remember(post.id) { mutableStateOf(false) }
                 Column(Modifier.animateContentSize(spring(dampingRatio = 0.85f, stiffness = 380f))) {
-                    Text(post.text, modifier = Modifier.padding(top = 12.dp), maxLines = if (expanded) Int.MAX_VALUE else 8, overflow = TextOverflow.Ellipsis)
+                    Text(post.text, modifier = Modifier.padding(top = 10.dp).blurPulse(expanded, maxBlur = 5.dp, durationMs = 220), maxLines = if (expanded) Int.MAX_VALUE else 8, overflow = TextOverflow.Ellipsis)
                     if (post.text.length > 240) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "展开") }
                 }
             }
-            if (post.articleTitle.isNotBlank()) Text(post.articleTitle, Modifier.padding(vertical = 10.dp), fontWeight = FontWeight.SemiBold)
+            if (post.articleTitle.isNotBlank()) Text(post.articleTitle, Modifier.padding(vertical = 8.dp), fontWeight = FontWeight.SemiBold)
             if (post.pictures.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 if (post.pictures.size == 1) AsyncImage(post.pictures.first(), "动态配图", Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 360.dp).clip(RoundedCornerShape(14.dp)).clickable { onDynamic(post.id) }, contentScale = ContentScale.Fit)
                 else Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     post.pictures.take(9).chunked(3).forEach { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            row.forEach { picture -> AsyncImage(picture, "动态配图", Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(8.dp)).clickable { onDynamic(post.id) }, contentScale = ContentScale.Crop) }
+                            row.forEach { picture -> AsyncImage(picture, "动态配图", Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp)).clickable { onDynamic(post.id) }, contentScale = ContentScale.Crop) }
                             repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
             }
             post.video?.let { video ->
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 VideoCard(video, { onVideo(video) }, compact = true)
             }
-            post.original?.let { original -> Spacer(Modifier.height(12.dp)); DynamicCard(original, onVideo, onWeb, onDynamic, true) }
+            post.original?.let { original -> Spacer(Modifier.height(10.dp)); DynamicCard(original, onVideo, onWeb, onDynamic, true) }
             post.attachments.forEach { attachment ->
-                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp).then(if (attachment.url.startsWith("https://") || attachment.url.startsWith("http://")) Modifier.clickable { onWeb(attachment.url) } else Modifier)) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (attachment.cover.isNotBlank()) AsyncImage(attachment.cover, null, Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
@@ -231,9 +230,9 @@ import kotlinx.coroutines.launch
                     }
                 }
             }
-            if (post.liveRoom > 0) FilledTonalButton(onClick = { onWeb("https://live.bilibili.com/${post.liveRoom}") }, modifier = Modifier.padding(top = 12.dp)) { Text("进入直播间") }
+            if (post.liveRoom > 0) FilledTonalButton(onClick = { onWeb("https://live.bilibili.com/${post.liveRoom}") }, shape = CircleShape, modifier = Modifier.padding(top = 10.dp)) { Text("进入直播间") }
             if (!nested) Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text("${count(post.forwards)} 转发", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("${count(post.comments)} 评论", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("${count(post.likes)} 赞", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -244,6 +243,14 @@ import kotlinx.coroutines.launch
                     is DynamicDestination.PostPage -> onDynamic(target.id)
                 } }, modifier = Modifier.testTag(if (post.original != null) "dynamic_view_original" else if (post.video != null) "dynamic_view_video" else "dynamic_view_post")) { Text("查看") }
             }
+        }
+    }
+    if (nested) {
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = modifier.fillMaxWidth().testTag(cardTag)) { body() }
+    } else {
+        Column(modifier.fillMaxWidth().testTag(cardTag)) {
+            body()
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), modifier = Modifier.padding(horizontal = 16.dp))
         }
     }
 }
@@ -263,7 +270,7 @@ import kotlinx.coroutines.launch
                 else -> LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(model.followedRooms, key = { it.id }) { room ->
                         val interactionSource = remember { MutableInteractionSource() }
-                        Surface(onClick = { open(room.id) }, interactionSource = interactionSource, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.width(156.dp).animateItem().pressScale(interactionSource)) {
+                        Surface(onClick = { open(room.id) }, interactionSource = interactionSource, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, border = if (isLiquidStyle()) liquidCardBorder() else null, modifier = Modifier.width(156.dp).animateItem().pressScale(interactionSource)) {
                             Column {
                                 Cover(room.cover, room.title, Modifier.fillMaxWidth().height(88.dp))
                                 Column(Modifier.padding(10.dp)) {
@@ -279,7 +286,7 @@ import kotlinx.coroutines.launch
         item { SectionHeading("正在发生的精彩", "发现新的直播间") { IconButton(onClick = model::loadLive, enabled = !model.liveLoading) { SpinningRefreshIcon(model.liveLoading, "刷新直播") } } }
         items(model.rooms, key = { it.id }) { room ->
             val interactionSource = remember { MutableInteractionSource() }
-            Surface(onClick = { open(room.id) }, interactionSource = interactionSource, shape = RoundedCornerShape(22.dp), modifier = Modifier.padding(horizontal = 20.dp).animateItem().pressScale(interactionSource), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Surface(onClick = { open(room.id) }, interactionSource = interactionSource, shape = RoundedCornerShape(22.dp), border = if (isLiquidStyle()) liquidCardBorder() else null, modifier = Modifier.padding(horizontal = 20.dp).animateItem().pressScale(interactionSource), color = MaterialTheme.colorScheme.surfaceContainerLow) {
                 Column {
                     Cover(room.cover, room.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
                     Column(Modifier.padding(16.dp)) {

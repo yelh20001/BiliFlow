@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -91,11 +92,11 @@ class WatchLaterStore(private val scope: CoroutineScope,
     fun clear(playedOnly: Boolean) = run(if (playedOnly) "已删除已播放视频" else "已清空稍后再看") { clearRemote(playedOnly) }
 }
 
-@Composable fun WatchLaterScreen(model: MainViewModel, play: (List<Video>, Video) -> Unit) {
+@Composable fun WatchLaterScreen(model: MainViewModel, play: (List<Video>, Video) -> Unit, topPadding: Dp = 12.dp) {
     val store = model.watchLater
     LaunchedEffect(model.account?.id, model.playback.minimized) { if (model.account != null) store.refresh() }
     val playable = store.entries.filter { it.playable }.map { it.video }
-    LazyColumn(Modifier.fillMaxSize().testTag("watch_later_list"), contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize().testTag("watch_later_list"), contentPadding = PaddingValues(top = topPadding, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Column(Modifier.padding(horizontal = 20.dp)) {
                 Text("账号同步 · ${store.entries.size} 个视频", style = MaterialTheme.typography.titleMedium)

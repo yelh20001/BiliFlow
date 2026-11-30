@@ -1,5 +1,6 @@
 package app.biliflow
 
+import android.os.Build
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -11,34 +12,76 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 object AppMotion {
     val PageEnter: EnterTransition =
-        slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 4 } +
-            fadeIn(tween(220, easing = FastOutSlowInEasing))
+        slideInHorizontally(tween(250, easing = FastOutSlowInEasing)) { it / 4 } +
+            fadeIn(tween(200, easing = FastOutSlowInEasing))
 
     val PageExit: ExitTransition =
-        slideOutHorizontally(tween(210, easing = FastOutSlowInEasing)) { it / 5 } +
-            fadeOut(tween(170, easing = FastOutSlowInEasing))
-
-    val ModalEnter: EnterTransition =
-        slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 6 } +
-            fadeIn(tween(220, easing = FastOutSlowInEasing))
-
-    val ModalExit: ExitTransition =
-        slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { it / 8 } +
+        slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 5 } +
             fadeOut(tween(160, easing = FastOutSlowInEasing))
 
+    val ModalEnter: EnterTransition =
+        slideInVertically(tween(250, easing = FastOutSlowInEasing)) { it / 6 } +
+            fadeIn(tween(200, easing = FastOutSlowInEasing))
+
+    val ModalExit: ExitTransition =
+        slideOutVertically(tween(190, easing = FastOutSlowInEasing)) { it / 8 } +
+            fadeOut(tween(150, easing = FastOutSlowInEasing))
+
     val FastActionEnter: EnterTransition =
-        fadeIn(tween(180, easing = FastOutSlowInEasing)) +
-            scaleIn(tween(180, easing = FastOutSlowInEasing), initialScale = 0.84f)
+        fadeIn(tween(170, easing = FastOutSlowInEasing)) +
+            scaleIn(tween(170, easing = FastOutSlowInEasing), initialScale = 0.84f)
 
     val FastActionExit: ExitTransition =
-        fadeOut(tween(140, easing = FastOutSlowInEasing)) +
-            scaleOut(tween(140, easing = FastOutSlowInEasing), targetScale = 0.84f)
+        fadeOut(tween(130, easing = FastOutSlowInEasing)) +
+            scaleOut(tween(130, easing = FastOutSlowInEasing), targetScale = 0.84f)
+}
+
+/**
+ * Zero-recomposition RenderThread blur modifier (API 31+).
+ * Evaluates [radiusPx] strictly inside `graphicsLayer` (draw/layer phase) so animated blurs
+ * NEVER trigger Compose recomposition or layout passes, and caches quantized [BlurEffect] instances.
+ */
+fun Modifier.gpuBlur(
+    edgeMode: TileMode = TileMode.Clamp,
+    radiusPx: () -> Float
+): Modifier {
+    if (Build.VERSION.SDK_INT < 31) return this
+    return composed {
+        val cache = remember(edgeMode) { object {
+            var lastQuantized = -1
+            var effect: RenderEffect? = null
+        } }
+        this.graphicsLayer {
+            val raw = radiusPx()
+            if (raw <= 0.7f) {
+                cache.lastQuantized = 0
+                cache.effect = null
+                renderEffect = null
+            } else {
+                val q = (raw * 2f).roundToInt()
+                if (q != cache.lastQuantized) {
+                    cache.lastQuantized = q
+                    val r = q * 0.5f
+                    cache.effect = BlurEffect(r, r, edgeMode)
+                }
+                renderEffect = cache.effect
+            }
+        }
+    }
 }
 
 /**
@@ -63,11 +106,72 @@ fun <T> AnimatedOverlayRoute(
         exit = exit
     ) {
         retained?.let { value ->
-            Box(if (target != null) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics { }) {
+            val blurMod = blurTransitionModifier(maxBlur = 7.dp, enterDurationMs = 220, exitDurationMs = 150)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(blurMod)
+                    .then(if (target != null) Modifier else Modifier.clearAndSetSemantics { })
+            ) {
                 content(value)
             }
         }
     }
+}
+
+/**
+ * Applies a subtle blur-dissolve during enter/exit transitions of any [AnimatedVisibility] or
+ * [AnimatedContent] purely on the GPU RenderThread (zero recompositions during transition,
+ * zero RenderEffect at rest).
+ */
+@Composable
+fun AnimatedVisibilityScope.blurTransitionModifier(
+    maxBlur: Dp = 8.dp,
+    enterDurationMs: Int = 220,
+    exitDurationMs: Int = 160,
+    @Suppress("UNUSED_PARAMETER") edgeTreatment: BlurredEdgeTreatment = BlurredEdgeTreatment.Unbounded
+): Modifier {
+    val density = LocalDensity.current
+    val maxPx = with(density) { maxBlur.toPx() }
+    val radiusState = transition.animateFloat(
+        transitionSpec = {
+            when {
+                EnterExitState.PreEnter isTransitioningTo EnterExitState.Visible ->
+                    tween(enterDurationMs, easing = FastOutSlowInEasing)
+                else ->
+                    tween(exitDurationMs, easing = FastOutSlowInEasing)
+            }
+        },
+        label = "transition blur px"
+    ) { state ->
+        if (state == EnterExitState.Visible) 0f else maxPx
+    }
+    return Modifier.gpuBlur { radiusState.value }
+}
+
+/**
+ * Briefly pulses a soft GPU blur (`maxBlur -> 0.dp`) whenever [triggerKey] changes after initial
+ * composition, with zero recompositions and zero resting GPU overhead.
+ */
+fun Modifier.blurPulse(
+    triggerKey: Any?,
+    maxBlur: Dp = 6.dp,
+    durationMs: Int = 220,
+    @Suppress("UNUSED_PARAMETER") edgeTreatment: BlurredEdgeTreatment = BlurredEdgeTreatment.Unbounded
+): Modifier = composed {
+    val density = LocalDensity.current
+    val maxPx = with(density) { maxBlur.toPx() }
+    var mounted by remember { mutableStateOf(false) }
+    val radius = remember { Animatable(0f) }
+    LaunchedEffect(triggerKey) {
+        if (!mounted) {
+            mounted = true
+        } else {
+            radius.snapTo(maxPx)
+            radius.animateTo(0f, tween(durationMs, easing = FastOutSlowInEasing))
+        }
+    }
+    Modifier.gpuBlur { radius.value }
 }
 
 /** Smoothly spins while [loading] is true, then eases to the next full revolution. */
@@ -114,13 +218,14 @@ fun Modifier.pressScale(
     pressedScale: Float = 0.975f
 ): Modifier = composed {
     val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 620f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 620f),
         label = "press scale"
     )
     graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+        val s = scaleState.value
+        scaleX = s
+        scaleY = s
     }
 }

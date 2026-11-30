@@ -40,10 +40,9 @@ import kotlinx.coroutines.*
         finally { chatLoading = false }
     }
     val messages = (chat + engine.liveDanmaku.chat).distinctBy { it.id }.takeLast(80)
+    RegisterBackdropBlur(qualityOpen && !engine.pipPresentation)
     PlaybackFrame(engine, onBack, { qualityOpen = true }, toolbar = {
-        TopAppBar(title = { Text("直播间") }, windowInsets = WindowInsets(0, 0, 0, 0), navigationIcon = {
-            IconButton(onClick = onBack) { InterfaceIcon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") }
-        })
+        LiquidScreenTopBar("直播间", onBack = onBack, includeStatusBarPadding = false)
     }) {
         LazyColumn(Modifier.fillMaxSize().testTag("native_live_detail"), contentPadding = PaddingValues(bottom = 24.dp)) {
             engine.error?.let { message -> item { ErrorCard(message, engine::retry) } }
@@ -80,11 +79,19 @@ import kotlinx.coroutines.*
             if (messages.isEmpty() && chatError == null) item { Text("这里会显示最近的直播聊天", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
-    if (qualityOpen && !engine.pipPresentation) ModalBottomSheet(onDismissRequest = { qualityOpen = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Text("直播清晰度", Modifier.padding(24.dp), style = MaterialTheme.typography.titleLarge)
-        LazyColumn(Modifier.heightIn(max = 360.dp)) {
+    if (qualityOpen && !engine.pipPresentation) ModalBottomSheet(
+        onDismissRequest = { qualityOpen = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = liquidSheetContainerColor(),
+        scrimColor = liquidSheetScrimColor(),
+        dragHandle = null
+    ) {
+        OolongSheetHeader(title = "直播清晰度", onClose = { qualityOpen = false })
+        LazyColumn(Modifier.heightIn(max = 360.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
             items(engine.qualities, key = { it.id }) { option ->
                 ListItem(headlineContent = { Text(option.label) }, trailingContent = { RadioButton(option.id == engine.quality, null) },
+                    colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                     modifier = Modifier.clickable { engine.selectQuality(option.id); qualityOpen = false })
             }
         }

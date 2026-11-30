@@ -2,11 +2,14 @@
 package app.biliflow
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material3.*
@@ -35,9 +39,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -48,6 +55,8 @@ import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -88,10 +97,16 @@ import kotlinx.coroutines.launch
         catch (e: CancellationException) { throw e } catch (e: Exception) { error = networkMessage(e) }
         finally { loading = false }
     }
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(
+        onDismissRequest = dismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = liquidSheetContainerColor(),
+        scrimColor = liquidSheetScrimColor(),
+        dragHandle = null
+    ) {
         Column(Modifier.fillMaxWidth().heightIn(max = LocalConfiguration.current.screenHeightDp.dp * .85f)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("收藏到账号收藏夹", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        OolongSheetHeader(title = "收藏到账号收藏夹", onClose = dismiss) {
             TextButton(onClick = { create = true }) { InterfaceIcon(Icons.Rounded.Add, null, Modifier.size(18.dp)); Text("新建") }
         }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(20.dp))
@@ -99,7 +114,7 @@ import kotlinx.coroutines.launch
         LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 380.dp)) {
             items(folders, key = { it.id }) { folder ->
                 ListItem(headlineContent = { Text(folder.title) }, supportingContent = { Text("${folder.count} 个视频") },
-                    trailingContent = { Checkbox(folder.id in selected, null) }, modifier = Modifier.clickable {
+                    trailingContent = { Checkbox(folder.id in selected, null) }, colors = ListItemDefaults.colors(containerColor = Color.Transparent), modifier = Modifier.clickable {
                         selected = if (folder.id in selected) selected - folder.id else selected + folder.id
                     })
             }
@@ -120,50 +135,155 @@ import kotlinx.coroutines.launch
     }, enabled = name.isNotBlank() && !loading) { Text("创建") } }, dismissButton = { TextButton(onClick = { create = false }) { Text("取消") } })
 }
 
-@Composable fun CommentMessage(comment: Comment) {
-    val keys = comment.emotes.keys.sortedByDescending { it.length }
-    if (keys.isEmpty()) { Text(comment.text, style = MaterialTheme.typography.bodyMedium); return }
-    val pattern = remember(keys) { Regex(keys.joinToString("|") { Regex.escape(it) }) }
-    val value = remember(comment.text, keys) { buildAnnotatedString {
-        var cursor = 0
-        pattern.findAll(comment.text).forEach { match -> append(comment.text.substring(cursor, match.range.first)); appendInlineContent(match.value, match.value); cursor = match.range.last + 1 }
-        append(comment.text.substring(cursor))
-    } }
-    val inline = comment.emotes.mapValues { (_, url) -> InlineTextContent(Placeholder(22.sp, 22.sp, PlaceholderVerticalAlign.Center)) { AsyncImage(url, it, Modifier.fillMaxSize()) } }
-    Text(value, inlineContent = inline, style = MaterialTheme.typography.bodyMedium)
+@Composable fun CommentMessage(comment: Comment, textOverride: String? = null, style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyMedium) {
+    val body = textOverride ?: comment.text
+    if (comment.emotes.isEmpty()) { Text(body, style = style); return }
+    val value = remember(body, comment.emotes) {
+        val keys = comment.emotes.keys.sortedByDescending { it.length }
+        val pattern = Regex(keys.joinToString("|") { Regex.escape(it) })
+        buildAnnotatedString {
+            var cursor = 0
+            pattern.findAll(body).forEach { match -> append(body.substring(cursor, match.range.first)); appendInlineContent(match.value, match.value); cursor = match.range.last + 1 }
+            append(body.substring(cursor))
+        }
+    }
+    val inline = remember(comment.emotes) {
+        comment.emotes.mapValues { (_, url) -> InlineTextContent(Placeholder(22.sp, 22.sp, PlaceholderVerticalAlign.Center)) { AsyncImage(url, it, Modifier.fillMaxSize()) } }
+    }
+    Text(value, inlineContent = inline, style = style)
 }
 
-@Composable fun CommentRow(comment: Comment, onReplies: (() -> Unit)? = null, showPreview: Boolean = true) {
+@Composable fun CommentPictureGrid(pictures: List<CommentPicture>, thumbSize: Dp = 82.dp, onOpen: (Int) -> Unit) {
+    if (pictures.isEmpty()) return
+    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        pictures.chunked(3).forEachIndexed { row, rowPics ->
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                rowPics.forEachIndexed { column, picture ->
+                    val index = row * 3 + column
+                    var loaded by remember(picture.url) { mutableStateOf(false) }
+                    AsyncImage(
+                        picture.url,
+                        "评论图片 ${index + 1}",
+                        Modifier
+                            .size(thumbSize)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable { onOpen(index) }
+                            .testTag(if (loaded) "comment_picture_loaded_$index" else "comment_picture_$index"),
+                        contentScale = ContentScale.Crop,
+                        onSuccess = { loaded = true },
+                        onError = { loaded = false }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable fun CommentRow(
+    comment: Comment,
+    onReplies: (() -> Unit)? = null,
+    showPreview: Boolean = true,
+    expanded: Boolean = false,
+    expandProgress: Float = 0f,
+    horizontalPadding: Dp = 20.dp
+) {
     var viewing by remember(comment.id) { mutableIntStateOf(-1) }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+    val safeProgress = expandProgress.coerceIn(0f, 1f)
+    val spineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.34f * safeProgress)
+    val canToggle = comment.replies > 0 && onReplies != null
+    val chevronRotation = 180f * safeProgress
+    val metaText = remember(comment.time, comment.likes) { "${displayDate(comment.time)}  ·  ${count(comment.likes)} 赞" }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(if (canToggle) Modifier.clickable(onClick = onReplies!!) else Modifier)
+            .then(
+                if (safeProgress > 0.02f && comment.replies > 0) {
+                    Modifier.drawBehind {
+                        val x = horizontalPadding.toPx() + 17.dp.toPx()
+                        val startY = 14.dp.toPx() + 34.dp.toPx() + 5.dp.toPx()
+                        if (size.height > startY) {
+                            drawLine(
+                                color = spineColor,
+                                start = Offset(x, startY),
+                                end = Offset(x, size.height),
+                                strokeWidth = 1.6.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+                } else Modifier
+            )
+            .padding(horizontal = horizontalPadding, vertical = 14.dp)
+    ) {
         AsyncImage(comment.avatar, "评论者头像", Modifier.size(34.dp).clip(CircleShape))
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(comment.name, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp)); CommentMessage(comment)
-            if (comment.pictures.isNotEmpty()) {
-                Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    comment.pictures.chunked(3).forEachIndexed { row, pictures ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            pictures.forEachIndexed { column, picture ->
-                                val index = row * 3 + column
-                                var loaded by remember(picture.url) { mutableStateOf(false) }
-                                AsyncImage(picture.url, "评论图片 ${index + 1}", Modifier.size(82.dp).clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant).clickable { viewing = index }.testTag(if (loaded) "comment_picture_loaded_$index" else "comment_picture_$index"),
-                                    contentScale = ContentScale.Crop, onSuccess = { loaded = true }, onError = { loaded = false })
-                            }
+            Spacer(Modifier.height(6.dp))
+            CommentMessage(comment)
+            CommentPictureGrid(comment.pictures) { viewing = it }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(metaText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (canToggle) {
+                    Surface(
+                        onClick = onReplies!!,
+                        shape = CircleShape,
+                        color = if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                if (expanded) "收起 ${comment.replies} 条回复" else "${comment.replies} 条回复",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            InterfaceIcon(
+                                Icons.Rounded.KeyboardArrowDown,
+                                if (expanded) "收起回复" else "展开回复",
+                                Modifier.size(15.dp).graphicsLayer { rotationZ = chevronRotation },
+                                tint = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp)); Text("${displayDate(comment.time)}  ·  ${count(comment.likes)} 赞", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (showPreview) comment.preview.take(2).forEach { preview -> Text("${preview.name}：${preview.text}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp), maxLines = 2) }
-            if (comment.replies > 0 && onReplies != null) TextButton(onClick = onReplies, contentPadding = PaddingValues(0.dp)) { Text("查看 ${comment.replies} 条回复") }
+            AnimatedVisibility(
+                visible = showPreview && !expanded && comment.preview.isNotEmpty(),
+                enter = expandVertically(spring(dampingRatio = 1f, stiffness = 380f)) + fadeIn(tween(180)),
+                exit = shrinkVertically(spring(dampingRatio = 1f, stiffness = 420f)) + fadeOut(tween(130))
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.75f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                ) {
+                    Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        comment.preview.take(2).forEach { preview ->
+                            Text(
+                                "${preview.name}：${preview.text}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
     if (viewing >= 0 && viewing < comment.pictures.size) CommentPictureViewer(comment.pictures, viewing) { viewing = -1 }
 }
 
-@Composable private fun CommentPictureViewer(pictures: List<CommentPicture>, initial: Int, close: () -> Unit) {
+@Composable fun CommentPictureViewer(pictures: List<CommentPicture>, initial: Int, close: () -> Unit) {
     val pager = rememberPagerState(initialPage = initial, pageCount = { pictures.size })
     val scope = rememberCoroutineScope()
     val enter = remember { Animatable(0f) }
@@ -209,7 +329,13 @@ import kotlinx.coroutines.launch
                     InterfaceIcon(Icons.AutoMirrored.Rounded.ArrowForward, "下一张评论图片", tint = Color.White)
                 }
             }
-            Text("${pager.currentPage + 1} / ${pictures.size}", color = Color.White, modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(16.dp).graphicsLayer { alpha = enter.value })
+            Surface(
+                shape = CircleShape,
+                color = Color.White.copy(alpha = 0.14f),
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp).graphicsLayer { alpha = enter.value }
+            ) {
+                Text("${pager.currentPage + 1} / ${pictures.size}", color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+            }
             IconButton(onClick = close, modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().graphicsLayer { alpha = enter.value }) { InterfaceIcon(Icons.Rounded.Close, "关闭评论图片", tint = Color.White) }
         }
     }

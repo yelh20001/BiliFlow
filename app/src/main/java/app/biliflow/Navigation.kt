@@ -76,38 +76,13 @@ import dev.chrisbanes.haze.hazeEffect
         shape = AbsoluteRoundedCornerShape(CornerSize(radii.topLeft), CornerSize(radii.topRight), CornerSize(radii.bottomRight), CornerSize(radii.bottomLeft))
         clip = p > 0f
         shadowElevation = 16.dp.toPx() * p * (1f - settle)
-    }, color = color) { content() }
+    }, color = color, contentColor = MaterialTheme.colorScheme.onBackground) { content() }
 }
 
 @Composable fun glassStyle() = HazeStyle(backgroundColor = MaterialTheme.colorScheme.surface,
     tint = HazeTint(MaterialTheme.colorScheme.surface.copy(alpha = .82f)), blurRadius = 24.dp, noiseFactor = 0f,
     fallbackTint = HazeTint(MaterialTheme.colorScheme.surface.copy(alpha = .94f)))
 
-@Composable fun FloatingBottomBar(selected: Int, onSelect: (Int) -> Unit, haze: HazeState, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp).padding(bottom = 12.dp), contentAlignment = Alignment.BottomCenter) {
-        Surface(shape = RoundedCornerShape(32.dp), color = Color.Transparent,
-            shadowElevation = 0.dp, tonalElevation = 0.dp,
-            modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth().clip(RoundedCornerShape(32.dp)).hazeEffect(haze, glassStyle()) { inputScale = dev.chrisbanes.haze.HazeInputScale.None }) {
-            BoxWithConstraints(Modifier.height(56.dp).padding(4.dp)) {
-                val itemWidth = maxWidth / 4
-                val offset by animateDpAsState(itemWidth * selected, spring(dampingRatio = .8f, stiffness = 440f), label = "floating selection")
-                Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(32.dp),
-                    modifier = Modifier.offset(x = offset).width(itemWidth).fillMaxHeight()) {}
-                Row(Modifier.fillMaxSize()) {
-                    Destination.entries.forEachIndexed { index, destination ->
-                        val active = selected == index
-                        val scale by animateFloatAsState(if (active) 1.08f else 1f, spring(dampingRatio = .65f), label = "tab scale")
-                        Column(Modifier.weight(1f).fillMaxHeight().selectable(active, role = Role.Tab,
-                            interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { onSelect(index) }),
-                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                            val color by animateColorAsState(if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant, tween(180), label = "tab color")
-                            InterfaceIcon(destination.icon, null, Modifier.size(21.dp).graphicsLayer { scaleX = scale; scaleY = scale }, tint = color, hdr = active && LocalInterfaceHdr.current)
-                            Spacer(Modifier.height(2.dp))
-                            InterfaceLabel(destination.label, fontSize = 11.sp, lineHeight = 13.sp, color = color, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, hdr = active && LocalInterfaceHdr.current)
-                        }
-                    }
-                }
-            }
-        }
-    }
+@Composable fun FloatingBottomBar(selected: Int, onSelect: (Int) -> Unit, haze: HazeState, modifier: Modifier = Modifier, accountAvatar: String? = null, compactProgress: () -> Float = { 0f }) {
+    LiquidFloatingBottomBar(selected, onSelect, haze, modifier, accountAvatar = accountAvatar, compactProgress = compactProgress)
 }

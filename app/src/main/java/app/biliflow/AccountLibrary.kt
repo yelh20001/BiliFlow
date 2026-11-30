@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 
@@ -40,7 +41,7 @@ suspend fun BiliApi.accountVideos(kind: String, id: Long, page: Int, folder: Lon
     return AccountVideosPage(items.map(::parseVideo).filter { it.id.isNotBlank() }, data.optBoolean("has_more", items.size >= 20))
 }
 
-@Composable fun AccountLibraryScreen(title: String, model: MainViewModel, open: (Video) -> Unit) {
+@Composable fun AccountLibraryScreen(title: String, model: MainViewModel, open: (Video) -> Unit, topPadding: Dp = 12.dp) {
     val account = model.account
     var folder by remember(title, account?.id) { mutableStateOf<AccountFolder?>(null) }
     var folders by remember(title, account?.id) { mutableStateOf<List<AccountFolder>>(emptyList()) }
@@ -75,7 +76,8 @@ suspend fun BiliApi.accountVideos(kind: String, id: Long, page: Int, folder: Lon
         },
         label = "account folder transition"
     ) { currentFolder ->
-        LazyColumn(modifier = Modifier.testTag(if (loading) "account_library_loading" else if (error != null) "account_library_error" else "account_library_loaded_$count"), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+        val folderBlur = blurTransitionModifier(maxBlur = 8.dp, enterDurationMs = 220, exitDurationMs = 150)
+        LazyColumn(modifier = Modifier.then(folderBlur).testTag(if (loading) "account_library_loading" else if (error != null) "account_library_error" else "account_library_loaded_$count"), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(top = topPadding, bottom = 32.dp)) {
             if (account == null) item { Text("登录后查看账号内容", Modifier.padding(24.dp)) }
             if (currentFolder != null) item { TextButton(onClick = { folder = null }) { Text("返回收藏夹 · ${currentFolder.title}") } }
             if (title == "账号收藏夹" && currentFolder == null) items(folders, key = { it.id }) { value ->

@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 suspend fun BiliApi.relatedVideos(id: String): List<Video> {
     val response = request("https://api.bilibili.com/x/web-interface/archive/related?bvid=${Uri.encode(id)}")
@@ -46,18 +47,24 @@ suspend fun BiliApi.relatedVideos(id: String): List<Video> {
 @Composable fun AutoRevealRelated(list: LazyListState, state: RelatedVideosState) {
     LaunchedEffect(list, state) {
         snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) to list.layoutInfo.totalItemsCount }
+            .distinctUntilChanged()
             .collect { (last, total) -> if (total > 0 && last >= total - 3) state.revealMore() }
     }
 }
 fun LazyListScope.relatedItems(state: RelatedVideosState, open: (Video) -> Unit) {
-    item("related_header") {
+    item("related_header", contentType = "related_header") {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp).testTag("related_videos_count_${state.videos.size}"), verticalAlignment = Alignment.CenterVertically) {
             Text("相关推荐", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             IconButton(onClick = state::load, enabled = !state.loading) { SpinningRefreshIcon(state.loading, "刷新相关推荐") }
         }
     }
-    items(state.videos.take(state.visible), key = { "related_${it.id}" }) { value -> Box(Modifier.padding(vertical = 8.dp).animateItem()) { VideoCard(value, { open(value) }) } }
-    if (state.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(20.dp)) }
-    state.error?.let { message -> item { ErrorCard(message, state::load) } }
-    if (!state.loading && state.videos.isEmpty() && state.error == null) item { Text("这个视频暂时没有相关推荐", Modifier.padding(20.dp), style = MaterialTheme.typography.bodySmall) }
+    val visibleCount = minOf(state.visible, state.videos.size)
+    items(count = visibleCount, key = { "related_${state.videos[it].id}" }, contentType = { "related_video" }) { index ->
+        val value = state.videos[index]
+        val openItem = remember(value.id, open) { { open(value) } }
+        Box(Modifier.padding(vertical = 8.dp)) { VideoCard(value, openItem) }
+    }
+    if (state.loading) item("related_loading", contentType = "related_loading") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(20.dp)) }
+    state.error?.let { message -> item("related_error", contentType = "related_error") { ErrorCard(message, state::load) } }
+    if (!state.loading && state.videos.isEmpty() && state.error == null) item("related_empty", contentType = "related_empty") { Text("这个视频暂时没有相关推荐", Modifier.padding(20.dp), style = MaterialTheme.typography.bodySmall) }
 }

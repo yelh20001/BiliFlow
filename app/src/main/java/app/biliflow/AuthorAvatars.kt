@@ -7,9 +7,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -28,16 +31,20 @@ suspend fun BiliApi.videoAuthor(video: Video): AuthorIdentity {
 
 /** Only visible cards request missing avatars. Deduplicate by author, bound memory and network fan-out. */
 class AuthorAvatars(private val scope: CoroutineScope, private val fetch: suspend (Video) -> AuthorIdentity) {
-    private val faces = mutableStateMapOf<String, String>()
+    private val faces = HashMap<String, MutableState<String>>()
     private val order = LinkedHashSet<String>()
     private val jobs = mutableMapOf<String, Job>()
     private val failedUntil = mutableMapOf<String, Long>()
     private val permits = Semaphore(3)
     private fun key(video: Video) = if (video.authorId > 0) "up:${video.authorId}" else "video:${video.id}"
-    fun face(video: Video) = video.authorFace.ifBlank { faces[key(video)].orEmpty() }
+    fun faceState(video: Video): State<String> {
+        val k = key(video)
+        return faces.getOrPut(k) { mutableStateOf("") }
+    }
+    fun face(video: Video) = video.authorFace.ifBlank { faces[key(video)]?.value.orEmpty() }
     fun load(video: Video) {
         val key = key(video)
-        if (video.authorFace.isNotBlank() || key in faces || key in jobs || (failedUntil[key] ?: 0) > System.currentTimeMillis()) return
+        if (video.authorFace.isNotBlank() || faces[key]?.value?.isNotBlank() == true || key in jobs || (failedUntil[key] ?: 0) > System.currentTimeMillis()) return
         val task = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val author = permits.withPermit { fetch(video) }
@@ -52,7 +59,9 @@ class AuthorAvatars(private val scope: CoroutineScope, private val fetch: suspen
     }
     private fun fail(key: String) { failedUntil[key] = System.currentTimeMillis() + 60_000; if (failedUntil.size > 256) failedUntil.remove(failedUntil.keys.first()) }
     private fun put(key: String, face: String) {
-        faces[key] = face; order.remove(key); order.add(key)
+        val slot = faces.getOrPut(key) { mutableStateOf(face) }
+        if (slot.value != face) slot.value = face
+        order.remove(key); order.add(key)
         while (order.size > 256) { val oldest = order.first(); order.remove(oldest); faces.remove(oldest) }
     }
 }
@@ -60,11 +69,24 @@ val LocalAuthorAvatars = staticCompositionLocalOf<AuthorAvatars?> { null }
 
 @Composable fun VideoAuthorAvatar(video: Video, modifier: Modifier = Modifier) {
     val avatars = LocalAuthorAvatars.current
-    val face = video.authorFace.ifBlank { avatars?.face(video).orEmpty() }
-    LaunchedEffect(avatars, video.id, video.authorId, video.authorFace) { avatars?.load(video) }
+    val face = if (video.authorFace.isNotBlank()) video.authorFace else {
+        val state = remember(avatars, video.id, video.authorId) { avatars?.faceState(video) }
+        LaunchedEffect(avatars, video.id, video.authorId) { avatars?.load(video) }
+        state?.value.orEmpty()
+    }
+    val context = LocalContext.current
+    val request = remember(context, face) {
+        face.takeIf { it.isNotBlank() }?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(128, 128)
+                .precision(Precision.INEXACT)
+                .build()
+        }
+    }
     var loaded by remember(face) { mutableStateOf(false) }
     Box(modifier.testTag(if (loaded) "video_author_avatar_loaded" else "video_author_avatar_loading"), contentAlignment = Alignment.Center) {
-        if (!loaded) InterfaceIcon(Icons.Rounded.Person, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
-        AsyncImage(face.takeIf { it.isNotBlank() }, "UP 主头像", Modifier.fillMaxSize(), contentScale = ContentScale.Crop, onSuccess = { loaded = true }, onError = { loaded = false })
+        if (!loaded) Icon(Icons.Rounded.Person, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+        AsyncImage(request, "UP 主头像", Modifier.fillMaxSize(), contentScale = ContentScale.Crop, onSuccess = { loaded = true }, onError = { loaded = false })
     }
 }

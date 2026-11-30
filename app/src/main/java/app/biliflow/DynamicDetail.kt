@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -115,12 +117,18 @@ suspend fun BiliApi.dynamicDocument(id: String): DynamicDocument {
         catch (e: CancellationException) { throw e } catch (e: Exception) { error = networkMessage(e) }
         finally { loading = false }
     }
-    Scaffold(modifier = Modifier.fillMaxSize().testTag("native_dynamic_detail"), topBar = {
-        TopAppBar(title = { Text("动态详情") }, navigationIcon = { IconButton(onClick = onBack) { InterfaceIcon(Icons.AutoMirrored.Rounded.ArrowBack, "返回动态") } }, actions = {
-            IconButton(onClick = { refresh++ }, enabled = !loading) { SpinningRefreshIcon(loading, "刷新动态详情") }
-        })
-    }) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding).testTag("native_dynamic_id_$id"), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    val detailHaze = remember { HazeState() }
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 76.dp
+    Box(Modifier.fillMaxSize().testTag("native_dynamic_detail")) {
+        LazyColumn(
+            Modifier
+                .fillMaxSize()
+                .hazeSource(detailHaze)
+                .background(MaterialTheme.colorScheme.background)
+                .testTag("native_dynamic_id_$id"),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = topInset, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
             if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             error?.let { message -> item { ErrorCard(message, { refresh++ }) } }
             document?.let { doc ->
@@ -157,6 +165,18 @@ suspend fun BiliApi.dynamicDocument(id: String): DynamicDocument {
                 item { Text("${count(post.forwards)} 转发   ${count(post.comments)} 评论   ${count(post.likes)} 赞", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
             }
         }
+        OolongFloatingOverlayTopBar(
+            title = "动态详情",
+            haze = detailHaze,
+            onBack = onBack,
+            backDescription = "返回动态",
+            modifier = Modifier.align(Alignment.TopCenter),
+            trailing = {
+                LiquidGlassCircleButton(onClick = { refresh++ }, haze = detailHaze, enabled = !loading, size = 42.dp) {
+                    SpinningRefreshIcon(loading, "刷新动态详情", Modifier.size(19.dp))
+                }
+            }
+        )
     }
     image?.takeUnless { model.playback.pipPresentation }?.let { source -> Dialog(onDismissRequest = { image = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val scope = rememberCoroutineScope()

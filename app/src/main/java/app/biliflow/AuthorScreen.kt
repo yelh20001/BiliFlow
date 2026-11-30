@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package app.biliflow
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,6 +17,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
@@ -64,8 +67,18 @@ private suspend fun BiliApi.authorVideos(id: Long, page: Int): AuthorVideos {
         } catch (e: CancellationException) { throw e } catch (e: Exception) { error = networkMessage(e) }
         finally { loading = false }
     }
-    Scaffold(topBar = { TopAppBar(title = { Text("UP 主主页") }, navigationIcon = { IconButton(onClick = back) { InterfaceIcon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") } }) }) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding).testTag("author_profile"), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+    val authorHaze = remember { HazeState() }
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier
+                .fillMaxSize()
+                .hazeSource(authorHaze)
+                .background(MaterialTheme.colorScheme.background)
+                .testTag("author_profile"),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(top = topInset, bottom = 32.dp)
+        ) {
             item {
                 Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                     AsyncImage(profile?.face, "UP 主头像", Modifier.size(64.dp).clip(CircleShape))
@@ -83,5 +96,11 @@ private suspend fun BiliApi.authorVideos(id: Long, page: Int): AuthorVideos {
             if (!loading && error == null && videos.isEmpty()) item { Text("暂无投稿视频", Modifier.padding(20.dp)) }
             if (!loading && error == null && more) item { TextButton(onClick = { page++ }, Modifier.padding(horizontal = 20.dp)) { Text("加载更多") } }
         }
+        OolongFloatingOverlayTopBar(
+            title = profile?.name?.ifBlank { "UP 主主页" } ?: "UP 主主页",
+            haze = authorHaze,
+            onBack = back,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
     }
 }

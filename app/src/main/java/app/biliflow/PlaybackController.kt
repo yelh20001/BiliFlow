@@ -33,7 +33,7 @@ class PlaybackController(context: Context, private val api: BiliApi, private val
     val player = ExoPlayer.Builder(context, renderers).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build().apply {
         setAudioAttributes(AudioAttributes.DEFAULT, true)
         setHandleAudioBecomingNoisy(true)
-        setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
+        setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
     }
     private val mediaSession = MediaSession.Builder(context, player).build()
     private val http = DefaultHttpDataSource.Factory().setUserAgent(BiliApi.UA).setDefaultRequestProperties(mapOf("Referer" to "https://www.bilibili.com/"))

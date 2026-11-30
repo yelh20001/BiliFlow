@@ -1,5 +1,6 @@
 package app.biliflow
 
+import androidx.compose.runtime.Immutable
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONArray
 import org.json.JSONObject
@@ -10,7 +11,7 @@ val preferredQualities = listOf(Quality(0, "自动"), Quality(127, "8K"), Qualit
     Quality(112, "1080P 高码率"), Quality(80, "1080P"), Quality(74, "720P 60帧"), Quality(64, "720P"), Quality(32, "480P"), Quality(16, "360P"))
 fun qualityLabel(id: Int) = preferredQualities.find { it.id == id }?.label ?: when (id) { 125 -> "HDR"; 126 -> "杜比视界"; else -> "清晰度 $id" }
 data class PlayStreams(val data: JSONObject, val qualities: List<Quality>, val actualQuality: Int)
-data class VideoInteraction(val liked: Boolean = false, val coins: Int = 0, val favorite: Boolean = false, val following: Boolean = false)
+@Immutable data class VideoInteraction(val liked: Boolean = false, val coins: Int = 0, val favorite: Boolean = false, val following: Boolean = false)
 
 internal fun JSONObject.flag(key: String): Boolean = when (val value = opt(key)) {
     is Boolean -> value
@@ -20,10 +21,11 @@ internal fun JSONObject.flag(key: String): Boolean = when (val value = opt(key))
 }
 fun parseInteraction(data: JSONObject) = VideoInteraction(data.flag("like"), data.optInt("coin"), data.flag("favorite"), data.flag("attention"))
 data class FavoriteFolder(val id: Long, val title: String, val selected: Boolean, val count: Int)
-data class CommentPicture(val url: String, val width: Float = 0f, val height: Float = 0f)
-data class Comment(val id: Long, val name: String, val avatar: String, val text: String, val likes: Long, val time: Long, val replies: Int,
-    val preview: List<Comment> = emptyList(), val emotes: Map<String, String> = emptyMap(), val pictures: List<CommentPicture> = emptyList())
-data class CommentPage(val items: List<Comment>, val more: Boolean, val count: Int)
+@Immutable data class CommentPicture(val url: String, val width: Float = 0f, val height: Float = 0f)
+@Immutable data class Comment(val id: Long, val name: String, val avatar: String, val text: String, val likes: Long, val time: Long, val replies: Int,
+    val preview: List<Comment> = emptyList(), val emotes: Map<String, String> = emptyMap(), val pictures: List<CommentPicture> = emptyList(),
+    val parent: Long = 0L, val root: Long = 0L, val dialog: Long = 0L)
+@Immutable data class CommentPage(val items: List<Comment>, val more: Boolean, val count: Int)
 data class DynamicAttachment(val label: String, val title: String = "", val description: String = "", val cover: String = "", val url: String = "")
 data class DynamicPost(val id: String, val author: String, val avatar: String, val authorId: Long, val time: String, val text: String,
     val pictures: List<String> = emptyList(), val video: Video? = null, val original: DynamicPost? = null,
@@ -86,7 +88,8 @@ fun parseComment(item: JSONObject, includePreview: Boolean = true): Comment {
         if (includePreview) item.optJSONArray("replies")?.objects()?.map { parseComment(it, false) }.orEmpty() else emptyList(), mapping,
         content.optJSONArray("pictures")?.objects()?.mapNotNull { picture ->
             secureUrl(picture.optString("img_src")).takeIf { it.isNotBlank() }?.let { CommentPicture(it, picture.optDouble("img_width", 0.0).toFloat(), picture.optDouble("img_height", 0.0).toFloat()) }
-        }.orEmpty())
+        }.orEmpty(),
+        parent = item.optLong("parent"), root = item.optLong("root"), dialog = item.optLong("dialog"))
 }
 suspend fun BiliApi.comments(aid: Long, page: Int, root: Long? = null): CommentPage {
     val params = mutableMapOf("type" to "1", "oid" to "$aid", "pn" to "$page", "ps" to "20", "sort" to "2")

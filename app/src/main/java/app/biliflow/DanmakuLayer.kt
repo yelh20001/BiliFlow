@@ -5,10 +5,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
 import kotlinx.coroutines.delay
@@ -37,15 +40,19 @@ internal class DanmakuFrameClock {
 /** Fade to transparent before the player changes to the compact layout. */
 internal fun miniDanmakuAlpha(progress: Float): Float = 1f - ((progress - .2f) / .55f).coerceIn(0f, 1f)
 
-@Composable fun DanmakuLayer(engine: PlaybackController, modifier: Modifier = Modifier) {
+@Composable fun DanmakuLayer(engine: PlaybackController, modifier: Modifier = Modifier, backdrop: PlayerBackdropState? = null) {
     var clock by remember { mutableLongStateOf(engine.position) }
     val density = LocalDensity.current
     val frameClock = remember(engine) { DanmakuFrameClock() }
     val style = engine.danmakuStyle.normalized()
     val lookback = maxOf(style.scrollingLifetime, style.fixedLifetime)
     val sizePx = with(density) { (if (engine.fullScreen) 20.dp else 16.dp).toPx() } * style.fontScale
+    val outlineStrokePx = with(density) { style.outlineDp.dp.toPx() }
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD } }
     val outline = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD; this.style = Paint.Style.STROKE; color = android.graphics.Color.BLACK; strokeWidth = 3f } }
+    val backdropPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD } }
+    val backdropOutline = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD; this.style = Paint.Style.STROKE; color = android.graphics.Color.BLACK; strokeWidth = 3f } }
+    val layerOrigin = remember { arrayOf(Offset.Zero) }
     LaunchedEffect(engine.playing, engine.danmakuEnabled, lookback) {
         frameClock.reset(); clock = engine.danmakuPosition()
         if (engine.playing && engine.danmakuEnabled) while (true) {
@@ -88,32 +95,67 @@ internal fun miniDanmakuAlpha(progress: Float): Float = 1f - ((progress - .2f) /
             }
         }
     }
-    Canvas(modifier.fillMaxSize().onSizeChanged { width = it.width.toFloat(); height = it.height.toFloat() }.testTag(if (engine.isLive) "live_danmaku_overlay_count_${values.size}" else "danmaku_overlay_count_${values.size}")) {
-        paint.textSize = sizePx; outline.textSize = sizePx
-        paint.alpha = (style.opacity * 255).toInt()
-        outline.alpha = paint.alpha; outline.strokeWidth = style.outlineDp.dp.toPx()
+    fun drawVisibleDanmaku(
+        canvas: android.graphics.Canvas,
+        canvasWidth: Float,
+        canvasHeight: Float,
+        fillPaint: Paint,
+        strokePaint: Paint
+    ) {
+        if (canvasWidth <= 1f || canvasHeight <= 1f || positioned.isEmpty()) return
+        fillPaint.textSize = sizePx; strokePaint.textSize = sizePx
+        fillPaint.alpha = (style.opacity * 255).toInt()
+        strokePaint.alpha = fillPaint.alpha; strokePaint.strokeWidth = outlineStrokePx
         val line = sizePx * 1.5f
         fun lowerBound(time: Long): Int {
             var low = 0; var high = positioned.size
             while (low < high) { val mid = (low + high) ushr 1; if (positioned[mid].value.progress < time) low = mid + 1 else high = mid }
             return low
         }
-        for (index in lowerBound(clock - lookback) until lowerBound(clock + 1)) {
+        val now = clock
+        for (index in lowerBound(now - lookback) until lowerBound(now + 1)) {
             val dm = positioned[index]
-            val elapsed = clock - dm.value.progress
+            val elapsed = now - dm.value.progress
             if (elapsed !in 0..dm.lifetime) continue
             val ratio = elapsed.toFloat() / dm.lifetime
             val x = when (dm.value.mode) {
-                4, 5 -> (size.width - dm.width) / 2
-                6 -> -dm.width + (size.width + dm.width) * ratio
-                else -> size.width - (size.width + dm.width) * ratio
+                4, 5 -> (canvasWidth - dm.width) / 2
+                6 -> -dm.width + (canvasWidth + dm.width) * ratio
+                else -> canvasWidth - (canvasWidth + dm.width) * ratio
             }
-            val y = if (dm.value.mode == 4) size.height - sizePx * .4f - dm.lane * line else line * (dm.lane + 1)
-            if (y < sizePx || y > size.height - sizePx * .3f) continue
-            paint.color = android.graphics.Color.rgb((dm.value.color shr 16) and 255, (dm.value.color shr 8) and 255, dm.value.color and 255)
-            paint.alpha = (style.opacity * 255).toInt()
-            if (style.outlineDp > 0f) drawContext.canvas.nativeCanvas.drawText(dm.value.text, x, y, outline)
-            drawContext.canvas.nativeCanvas.drawText(dm.value.text, x, y, paint)
+            val y = if (dm.value.mode == 4) canvasHeight - sizePx * .4f - dm.lane * line else line * (dm.lane + 1)
+            if (y < sizePx || y > canvasHeight - sizePx * .3f) continue
+            fillPaint.color = android.graphics.Color.rgb((dm.value.color shr 16) and 255, (dm.value.color shr 8) and 255, dm.value.color and 255)
+            fillPaint.alpha = (style.opacity * 255).toInt()
+            if (style.outlineDp > 0f) canvas.drawText(dm.value.text, x, y, strokePaint)
+            canvas.drawText(dm.value.text, x, y, fillPaint)
         }
+    }
+
+    if (backdrop != null) {
+        DisposableEffect(backdrop) {
+            onDispose { backdrop.drawDanmaku = null }
+        }
+        SideEffect {
+            backdrop.drawDanmaku = { canvas, surfLeft, surfTop, sx, sy ->
+                if (width > 1f && height > 1f) {
+                    canvas.save()
+                    canvas.scale(sx, sy)
+                    canvas.translate(layerOrigin[0].x - surfLeft, layerOrigin[0].y - surfTop)
+                    drawVisibleDanmaku(canvas, width, height, backdropPaint, backdropOutline)
+                    canvas.restore()
+                }
+            }
+        }
+    }
+
+    Canvas(
+        modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords -> if (coords.isAttached) layerOrigin[0] = coords.boundsInWindow().topLeft }
+            .onSizeChanged { width = it.width.toFloat(); height = it.height.toFloat() }
+            .testTag(if (engine.isLive) "live_danmaku_overlay_count_${values.size}" else "danmaku_overlay_count_${values.size}")
+    ) {
+        drawVisibleDanmaku(drawContext.canvas.nativeCanvas, size.width, size.height, paint, outline)
     }
 }

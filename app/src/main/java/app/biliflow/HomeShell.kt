@@ -2,17 +2,29 @@
 package app.biliflow
 
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Refresh
@@ -22,6 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -35,15 +48,20 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable fun HomeShell(model: MainViewModel, tab: Int, onTab: (Int) -> Unit, openVideo: (Video) -> Unit, openLive: (Long) -> Unit,
     login: () -> Unit, web: (String) -> Unit, library: (String) -> Unit, settings: () -> Unit,
-    searchOpen: Boolean, setSearchOpen: (Boolean) -> Unit, input: String, setInput: (String) -> Unit, onBottomBarHeight: (Int) -> Unit = {}, openDynamic: (String) -> Unit) {
+    searchOpen: Boolean, setSearchOpen: (Boolean) -> Unit, input: String, setInput: (String) -> Unit, onBottomBarHeight: (Int) -> Unit = {}, openDynamic: (String) -> Unit,
+    showGestureBlurVeil: Boolean = false, gestureBlurAlpha: () -> Float = { 0f }) {
     val haze = remember { HazeState() }
     val list = rememberLazyStaggeredGridState()
     val rootDynamicList = rememberLazyListState()
@@ -55,16 +73,30 @@ import kotlinx.coroutines.launch
     val statusHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val initialHeaderHeight = 64.dp + statusHeight
     var headerPx by remember { mutableFloatStateOf(with(density) { initialHeaderHeight.toPx() }) }
-    val topPadding = with(density) { headerPx.toDp() }
-    var bars by remember { mutableStateOf(true) }
+    val topPadding = if (tab == 3) statusHeight else initialHeaderHeight
+    var compactBars by remember { mutableStateOf(false) }
     val currentTab by rememberUpdatedState(tab)
     val searching by rememberUpdatedState(searchOpen)
-    val connection = remember {
+    val compactThresholdPx = with(density) { 18.dp.toPx() }
+    val connection = remember(compactThresholdPx) {
         object : NestedScrollConnection {
+            private var accumulatedY = 0f
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (currentTab == 2 || (currentTab == 1 && !searching)) {
-                    if (consumed.y < -2f) bars = false
-                    if (consumed.y > 2f) bars = true
+                    val dy = consumed.y
+                    if (dy != 0f) {
+                        if ((accumulatedY > 0f && dy < 0f) || (accumulatedY < 0f && dy > 0f)) {
+                            accumulatedY = 0f
+                        }
+                        accumulatedY += dy
+                        if (accumulatedY < -compactThresholdPx && !compactBars) {
+                            compactBars = true
+                            accumulatedY = 0f
+                        } else if (accumulatedY > compactThresholdPx && compactBars) {
+                            compactBars = false
+                            accumulatedY = 0f
+                        }
+                    }
                 }
                 return Offset.Zero
             }
@@ -72,10 +104,28 @@ import kotlinx.coroutines.launch
     }
     val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
     val dynamicAtTop by remember { derivedStateOf { dynamicList.firstVisibleItemIndex == 0 && dynamicList.firstVisibleItemScrollOffset == 0 } }
-    LaunchedEffect(tab, searchOpen, model.dynamicAuthor?.id) { bars = true }
-    LaunchedEffect(atTop, dynamicAtTop, tab) { if ((tab == 1 && atTop) || (tab == 2 && dynamicAtTop)) bars = true }
-    LaunchedEffect(model.query, model.popularMode) { list.scrollToItem(0); bars = true }
-    val hidden by animateFloatAsState(if (bars || tab !in 1..2) 0f else 1f, tween(220), label = "immersive bars")
+    LaunchedEffect(tab, searchOpen, model.dynamicAuthor?.id) { compactBars = false }
+    LaunchedEffect(atTop, dynamicAtTop, tab) { if ((tab == 1 && atTop) || (tab == 2 && dynamicAtTop)) compactBars = false }
+    LaunchedEffect(model.query, model.popularMode) { list.scrollToItem(0); compactBars = false }
+
+    // Permanent bars that smoothly compact on downward scroll & expand on upward scroll (zero HomeShell recomposition!)
+    val compactProgressState = animateFloatAsState(
+        targetValue = if (compactBars && tab in 1..2 && !searchOpen) 1f else 0f,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 360f),
+        label = "permanent bars compact"
+    )
+    val searchExpand by animateFloatAsState(
+        targetValue = if (searchOpen && tab == 1) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+        label = "continuous search morph"
+    )
+    val searchFocus = remember { FocusRequester() }
+    LaunchedEffect(searchOpen, tab) {
+        if (searchOpen && tab == 1) {
+            kotlinx.coroutines.delay(120)
+            runCatching { searchFocus.requestFocus() }
+        }
+    }
     val title = when (tab) { 1 -> videoFeedTitle(model); 2 -> model.dynamicAuthor?.let { "${it.name}的动态" } ?: "关注动态"; else -> Destination.entries[tab].label }
     Box(Modifier.fillMaxSize()) {
         // Record an opaque base together with the pages: cross-fades must not
@@ -88,12 +138,13 @@ import kotlinx.coroutines.launch
                         (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -direction * it / 8 } + fadeOut(tween(180))))
                         .using(SizeTransform(clip = false))
                 }) { page ->
+                val tabBlur = blurTransitionModifier(maxBlur = 8.dp, enterDurationMs = 240, exitDurationMs = 170)
                 pageStates.SaveableStateProvider(page) {
-                    Box(Modifier.fillMaxSize().testTag("home_page_$page").then(if (page != tab) Modifier.clearAndSetSemantics { } else Modifier)) {
+                    Box(Modifier.fillMaxSize().then(tabBlur).testTag("home_page_$page").then(if (page != tab) Modifier.clearAndSetSemantics { } else Modifier)) {
                         when (page) {
                             0 -> NativeLiveScreen(model, openLive, login, topPadding)
                             1 -> VideoFeed(model, openVideo, login, list, topPadding)
-                            2 -> key(model.account?.id) { NativeDynamicScreen(model, openVideo, web, login, maxOf(statusHeight, topPadding * (1f - hidden)), rootDynamicList, openDynamic,
+                            2 -> key(model.account?.id) { NativeDynamicScreen(model, openVideo, web, login, statusHeight + 64.dp, rootDynamicList, openDynamic,
                                 active = page == tab, onActiveList = { dynamicList = it }) }
                             else -> Box(Modifier.fillMaxSize().padding(top = topPadding)) { ProfileScreen(model, library, settings, login) }
                         }
@@ -101,57 +152,256 @@ import kotlinx.coroutines.launch
                 }
             }
         }
-        // Keep Haze's position, capture size and scale stable during scrolling.
-        // Only the output clip changes; the toolbar content can move independently.
-        val blurHeight = initialHeaderHeight + 96.dp * density.fontScale.coerceAtLeast(1f)
-        TopBarGlass(haze, maxOf(blurHeight, topPadding), visibleHeightPx = { headerPx * (1f - hidden) }, opacity = { 1f - hidden },
-            modifier = Modifier.align(Alignment.TopCenter).testTag("home_top_bar_blur"))
-        Column(Modifier.fillMaxWidth().align(Alignment.TopCenter).testTag("home_top_bar").onSizeChanged { headerPx = it.height.toFloat() }
-            .graphicsLayer { translationY = -headerPx * hidden; alpha = 1f - hidden }) {
-            TopAppBar(title = {
-                AnimatedContent(
-                    targetState = title,
-                    transitionSpec = {
-                        (fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                            slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 5 }) togetherWith
-                            (fadeOut(tween(150)) + slideOutVertically(tween(170)) { -it / 5 })
+        val liquid = isLiquidStyle()
+        val showFloatingTopBar = tab != 3
+        val glassConfig = LocalGlassConfig.current
+        // Permanent top progressive edge blur that smoothly scales with scroll compaction
+        val blurHeight = initialHeaderHeight + 56.dp * density.fontScale.coerceAtLeast(1f)
+        if (showFloatingTopBar) {
+            if (liquid) {
+                LiquidTopBarGlass(
+                    haze = haze,
+                    captureHeight = maxOf(blurHeight, topPadding + 24.dp),
+                    visibleHeightPx = {
+                        val cp = compactProgressState.value.coerceIn(0f, 1f)
+                        headerPx + with(density) { (18f - 18f * cp).dp.toPx() }
                     },
-                    label = "home top bar title"
-                ) { currentTitle ->
-                    Column {
-                        InterfaceTitle(currentTitle, model.interfaceHdr)
+                    opacity = { 1f },
+                    modifier = Modifier.align(Alignment.TopCenter).testTag("home_top_bar_blur")
+                )
+            } else {
+                TopBarGlass(
+                    haze = haze,
+                    captureHeight = maxOf(blurHeight, topPadding),
+                    visibleHeightPx = {
+                        val cp = compactProgressState.value.coerceIn(0f, 1f)
+                        headerPx - with(density) { (12f * cp).dp.toPx() }
+                    },
+                    opacity = { 1f },
+                    modifier = Modifier.align(Alignment.TopCenter).testTag("home_top_bar_blur")
+                )
+            }
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .testTag("home_top_bar")
+                    .onSizeChanged { headerPx = it.height.toFloat() }
+                    .statusBarsPadding()
+                    .height(64.dp)
+                    .offset {
+                        val cp = compactProgressState.value.coerceIn(0f, 1f)
+                        IntOffset(0, -with(density) { (6f * cp).dp.toPx() }.roundToInt())
                     }
-                }
-            }, actions = {
-                AnimatedVisibility(visible = tab == 1 || tab == 2, enter = AppMotion.FastActionEnter, exit = AppMotion.FastActionExit) {
-                    val refreshing = if (tab == 1) model.feed.loading else model.dynamicLoading
-                    IconButton(onClick = { if (tab == 1) model.loadFeed() else model.loadDynamic() }, enabled = !refreshing) {
-                        SpinningRefreshIcon(refreshing, if (tab == 1) "刷新" else "刷新动态")
-                    }
-                }
-                AnimatedVisibility(visible = tab == 1, enter = AppMotion.FastActionEnter, exit = AppMotion.FastActionExit) {
-                    IconButton(onClick = { setSearchOpen(!searchOpen) }) { InterfaceIcon(Icons.Rounded.Search, "搜索视频") }
-                }
-                IconButton(onClick = settings) { InterfaceIcon(Icons.Rounded.Tune, "外观设置") }
-            }, colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent))
-            AnimatedVisibility(
-                searchOpen && tab == 1,
-                enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(200)),
-                exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(160))
+                    .padding(horizontal = 16.dp)
             ) {
-                OutlinedTextField(input, setInput, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), placeholder = { Text("搜索视频、UP 主或 BV 号") },
-                    singleLine = true, shape = androidx.compose.foundation.shape.CircleShape, leadingIcon = { InterfaceIcon(Icons.Rounded.Search, null) },
-                    trailingIcon = { IconButton(onClick = { keyboard?.hide(); model.search(input) }) { InterfaceIcon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "开始搜索") } },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); model.search(input) }))
+                val barMaxWidth = maxWidth
+                val topBarScale: () -> Float = { 1f - 0.14f * compactProgressState.value.coerceIn(0f, 1f) }
+
+                // Left floating glass action on Dynamic / Live
+                if (tab != 1) {
+                    val refreshing = if (tab == 0) model.liveLoading || model.followedLiveLoading else model.dynamicLoading
+                    LiquidGlassCircleButton(
+                        onClick = {
+                            if (tab == 0) { model.loadFollowedLive(); model.loadLive() }
+                            else model.loadDynamic()
+                        },
+                        haze = haze,
+                        enabled = !refreshing,
+                        size = 44.dp,
+                        scale = topBarScale,
+                        modifier = Modifier.align(Alignment.CenterStart)
+                    ) {
+                        SpinningRefreshIcon(refreshing, if (tab == 2) "刷新动态" else "刷新直播", Modifier.size(20.dp))
+                    }
+                }
+
+                // Center Oolong floating crystal glass segmented pill / title pill (smoothly yields when search morphs open)
+                val centerAlpha = if (tab == 1) (1f - searchExpand * 2.2f).coerceIn(0f, 1f) else 1f
+                if (centerAlpha > 0.01f) {
+                    val centerScale: () -> Float = { topBarScale() * (1f - 0.14f * searchExpand) }
+                    Box(
+                        Modifier
+                            .align(Alignment.Center)
+                            .graphicsLayer { alpha = centerAlpha }
+                    ) {
+                        when (tab) {
+                            1 -> if (model.query.isNotBlank()) {
+                                OolongTopGlassTitlePill(
+                                    title = "“${model.query}”",
+                                    haze = haze,
+                                    onClick = { setInput(""); model.search("") },
+                                    scale = centerScale
+                                )
+                            } else {
+                                OolongTopGlassSegmentedCapsule(
+                                    options = listOf("推荐", "热门"),
+                                    selectedIndex = if (model.popularMode) 1 else 0,
+                                    onSelect = { if (it == 0) model.search("") else model.showPopular() },
+                                    haze = haze,
+                                    scale = centerScale
+                                )
+                            }
+                            2 -> OolongTopGlassTitlePill(
+                                title = model.dynamicAuthor?.name ?: "关注动态",
+                                haze = haze,
+                                onClick = if (model.dynamicAuthor != null) { { model.selectDynamicAuthor(null) } } else null,
+                                scale = centerScale
+                            )
+                            else -> OolongTopGlassTitlePill(title = "直播", haze = haze, scale = centerScale)
+                        }
+                    }
+                }
+
+                // Right floating glass button: on Video tab, continuously morphs between 44dp Search circle and full-width glass search pill!
+                if (tab == 1) {
+                    val pillWidth = 44.dp + (barMaxWidth - 44.dp) * searchExpand
+                    val pillHeight = 44.dp + 2.dp * searchExpand
+                    val searchContentAlpha = ((searchExpand - 0.28f) / 0.72f).coerceIn(0f, 1f)
+                    val searchPress = remember { MutableInteractionSource() }
+                    val searchTouch = rememberLiquidTouchState()
+                    val searchTouchAlpha by animateFloatAsState(
+                        targetValue = if (searchTouch.pressed) 1f else 0f,
+                        animationSpec = spring(dampingRatio = 0.58f, stiffness = 460f),
+                        label = "search touch alpha"
+                    )
+                    ScaledGlassLayout(
+                        scale = {
+                            val ts = topBarScale()
+                            ts + (1f - ts) * searchExpand
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .liquidTouchDeform(searchTouch, enabled = searchExpand < 0.08f, maxTiltDeg = 9.5f)
+                            .then(
+                                if (searchExpand < 0.08f) Modifier
+                                    .clickable(interactionSource = searchPress, indication = null) { setSearchOpen(true) }
+                                else Modifier
+                            ),
+                        contentModifier = Modifier
+                            .width(pillWidth)
+                            .height(pillHeight),
+                        backdrop = {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .then(
+                                        if (liquid) {
+                                            Modifier
+                                                .liquidOpticalRefraction(
+                                                    cornerRadius = pillHeight / 2,
+                                                    config = glassConfig,
+                                                    clipShape = CircleShape,
+                                                    touchPos = searchTouch.position,
+                                                    touchAlpha = searchTouchAlpha,
+                                                    rippleProgress = searchTouch.rippleProgress,
+                                                    bezelWidth = 15.dp,
+                                                    maxDisplacement = 20.dp
+                                                )
+                                                .hazeEffect(haze, liquidGlassStyle(glassConfig)) { inputScale = HazeInputScale.Fixed(0.66f) }
+                                        } else {
+                                            Modifier.clip(CircleShape).hazeEffect(haze, glassStyle()) { inputScale = HazeInputScale.Fixed(0.66f) }
+                                        }
+                                    )
+                            )
+                        }
+                    ) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            if (searchExpand < 0.22f) {
+                                InterfaceIcon(
+                                    Icons.Rounded.Search,
+                                    "搜索视频",
+                                    Modifier.size(21.dp).graphicsLayer { alpha = (1f - searchExpand * 4.5f).coerceIn(0f, 1f) }
+                                )
+                            }
+                            if (searchContentAlpha > 0.01f) {
+                                Row(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .padding(start = 14.dp, end = 6.dp)
+                                        .graphicsLayer { alpha = searchContentAlpha },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    InterfaceIcon(Icons.Rounded.Search, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                        if (input.isEmpty()) {
+                                            Text(
+                                                "搜索视频、UP 主或 BV 号",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = input,
+                                            onValueChange = setInput,
+                                            singleLine = true,
+                                            textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); model.search(input) }),
+                                            modifier = Modifier.fillMaxWidth().focusRequester(searchFocus)
+                                        )
+                                    }
+                                    if (input.isNotBlank()) {
+                                        IconButton(onClick = { keyboard?.hide(); model.search(input) }, modifier = Modifier.size(34.dp)) {
+                                            InterfaceIcon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "开始搜索", Modifier.size(20.dp))
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            keyboard?.hide()
+                                            setSearchOpen(false)
+                                            if (input.isNotBlank()) { setInput(""); model.search("") }
+                                        },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        InterfaceIcon(Icons.Rounded.Close, "关闭搜索", Modifier.size(19.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    LiquidGlassCircleButton(
+                        onClick = settings,
+                        haze = haze,
+                        size = 44.dp,
+                        scale = topBarScale,
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    ) {
+                        InterfaceIcon(Icons.Rounded.Tune, "外观设置", Modifier.size(20.dp))
+                    }
+                }
             }
         }
-        FloatingBottomBar(tab, { selected ->
-            bars = true
-            if (tab == 1 && selected == 1) {
-                if (atTop) model.loadFeed() else scope.launch { list.animateScrollToItem(0) }
-            } else if (tab == 2 && selected == 2) {
-                if (dynamicAtTop) model.loadDynamic() else scope.launch { dynamicList.animateScrollToItem(0) }
-            } else onTab(selected)
-        }, haze, Modifier.align(Alignment.BottomCenter).testTag("home_bottom_bar").onSizeChanged { onBottomBarHeight(it.height) }.graphicsLayer { translationY = with(density) { 130.dp.toPx() } * hidden; alpha = 1f - hidden })
+        FloatingBottomBar(
+            selected = tab,
+            onSelect = { selected ->
+                compactBars = false
+                if (tab == 1 && selected == 1) {
+                    if (atTop) model.loadFeed() else scope.launch { list.animateScrollToItem(0) }
+                } else if (tab == 2 && selected == 2) {
+                    if (dynamicAtTop) model.loadDynamic() else scope.launch { dynamicList.animateScrollToItem(0) }
+                } else onTab(selected)
+            },
+            haze = haze,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .testTag("home_bottom_bar")
+                .onSizeChanged { onBottomBarHeight(it.height) },
+            accountAvatar = model.account?.avatar,
+            compactProgress = { compactProgressState.value.coerceIn(0f, 1f) }
+        )
+        if (showGestureBlurVeil) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = gestureBlurAlpha().coerceIn(0f, 1f) }
+                    .hazeEffect(haze, gestureVeilHazeStyle()) { inputScale = HazeInputScale.Fixed(0.25f) }
+            )
+        }
     }
 }
