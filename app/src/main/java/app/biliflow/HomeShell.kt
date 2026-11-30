@@ -134,13 +134,14 @@ import kotlin.math.roundToInt
             AnimatedContent(targetState = tab, modifier = Modifier.fillMaxSize(), contentKey = { it }, label = "bottom navigation page",
                 transitionSpec = {
                     val direction = if (targetState > initialState) 1 else -1
-                    ((slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { direction * it / 6 } + fadeIn(tween(220))) togetherWith
-                        (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -direction * it / 8 } + fadeOut(tween(180))))
+                    // Outgoing page stays opaque until the incoming (opaque) page covers it, so the
+                    // haze backdrop behind the bars changes monotonically instead of dipping/flashing.
+                    ((slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { direction * it / 10 } + fadeIn(tween(220))) togetherWith
+                        ExitTransition.None)
                         .using(SizeTransform(clip = false))
                 }) { page ->
-                val tabBlur = blurTransitionModifier(maxBlur = 8.dp, enterDurationMs = 240, exitDurationMs = 170)
                 pageStates.SaveableStateProvider(page) {
-                    Box(Modifier.fillMaxSize().then(tabBlur).testTag("home_page_$page").then(if (page != tab) Modifier.clearAndSetSemantics { } else Modifier)) {
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("home_page_$page").then(if (page != tab) Modifier.clearAndSetSemantics { } else Modifier)) {
                         when (page) {
                             0 -> NativeLiveScreen(model, openLive, login, topPadding)
                             1 -> VideoFeed(model, openVideo, login, list, topPadding)
@@ -157,7 +158,12 @@ import kotlin.math.roundToInt
         val glassConfig = LocalGlassConfig.current
         // Permanent top progressive edge blur that smoothly scales with scroll compaction
         val blurHeight = initialHeaderHeight + 56.dp * density.fontScale.coerceAtLeast(1f)
-        if (showFloatingTopBar) {
+        AnimatedVisibility(
+            visible = showFloatingTopBar,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(120)),
+            modifier = Modifier.fillMaxSize()
+        ) { Box(Modifier.fillMaxSize()) {
             if (liquid) {
                 LiquidTopBarGlass(
                     haze = haze,
@@ -376,7 +382,7 @@ import kotlin.math.roundToInt
                     }
                 }
             }
-        }
+        } }
         FloatingBottomBar(
             selected = tab,
             onSelect = { selected ->
