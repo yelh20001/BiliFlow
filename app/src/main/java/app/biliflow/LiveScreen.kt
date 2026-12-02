@@ -3,7 +3,6 @@ package app.biliflow
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
@@ -24,7 +23,6 @@ import kotlinx.coroutines.*
 @Composable fun LiveScreen(roomId: Long, model: MainViewModel, onBack: () -> Unit) {
     val engine = model.playback
     val activity = LocalActivity.current as? PlaybackActivity
-    var qualityOpen by remember { mutableStateOf(false) }
     var chat by remember(roomId) { mutableStateOf<List<LiveChat>>(emptyList()) }
     var chatError by remember(roomId) { mutableStateOf<String?>(null) }
     var chatLoading by remember(roomId) { mutableStateOf(false) }
@@ -40,8 +38,7 @@ import kotlinx.coroutines.*
         finally { chatLoading = false }
     }
     val messages = (chat + engine.liveDanmaku.chat).distinctBy { it.id }.takeLast(80)
-    RegisterBackdropBlur(qualityOpen && !engine.pipPresentation)
-    PlaybackFrame(engine, onBack, { qualityOpen = true }, toolbar = {
+    PlaybackFrame(engine, onBack, toolbar = {
         LiquidScreenTopBar("直播间", onBack = onBack, includeStatusBarPadding = false)
     }) {
         LazyColumn(Modifier.fillMaxSize().testTag("native_live_detail"), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -77,23 +74,6 @@ import kotlinx.coroutines.*
                 }
             }
             if (messages.isEmpty() && chatError == null) item { Text("这里会显示最近的直播聊天", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        }
-    }
-    if (qualityOpen && !engine.pipPresentation) ModalBottomSheet(
-        onDismissRequest = { qualityOpen = false },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = liquidSheetContainerColor(),
-        scrimColor = liquidSheetScrimColor(),
-        dragHandle = null
-    ) {
-        OolongSheetHeader(title = "直播清晰度", onClose = { qualityOpen = false })
-        LazyColumn(Modifier.heightIn(max = 360.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-            items(engine.qualities, key = { it.id }) { option ->
-                ListItem(headlineContent = { Text(option.label) }, trailingContent = { RadioButton(option.id == engine.quality, null) },
-                    colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
-                    modifier = Modifier.clickable { engine.selectQuality(option.id); qualityOpen = false })
-            }
         }
     }
 }

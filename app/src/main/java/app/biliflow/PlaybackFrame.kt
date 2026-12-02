@@ -53,7 +53,6 @@ val LocalPlayerGestureActive = staticCompositionLocalOf { false }
 @Composable fun PlaybackFrame(
     engine: PlaybackController,
     onBack: () -> Unit,
-    quality: () -> Unit,
     active: Boolean = true,
     poster: Video? = null,
     toolbar: @Composable () -> Unit,
@@ -123,7 +122,7 @@ val LocalPlayerGestureActive = staticCompositionLocalOf { false }
                             }
                     ) { toolbar() }
                     Box {
-                        if (active) PlayerSurface(engine, playerModifier, onBack, quality, motion)
+                        if (active) PlayerSurface(engine, playerModifier, onBack, motion)
                         else poster?.let { Cover(it.cover, it.title, playerModifier, crossfade = false) }
                     }
                     Box(

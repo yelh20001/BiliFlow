@@ -13,6 +13,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RenderEffect
@@ -22,6 +25,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object AppMotion {
@@ -48,6 +52,42 @@ object AppMotion {
     val FastActionExit: ExitTransition =
         fadeOut(tween(130, easing = FastOutSlowInEasing)) +
             scaleOut(tween(130, easing = FastOutSlowInEasing), targetScale = 0.84f)
+}
+
+/** Shrinks on upward content scroll and restores on a deliberate downward scroll. */
+@Stable
+internal class ScrollChromeState(
+    private val thresholdPx: Float,
+    private val enabled: () -> Boolean,
+    private val dragOnly: Boolean
+) : NestedScrollConnection {
+    var compact by mutableStateOf(false)
+        private set
+    private var distance = 0f
+
+    fun expand() {
+        compact = false
+        distance = 0f
+    }
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        val delta = consumed.y
+        if (!enabled() || delta == 0f || (dragOnly && source != NestedScrollSource.UserInput)) return Offset.Zero
+        if (distance * delta < 0f) distance = 0f
+        distance += delta
+        if (abs(distance) >= thresholdPx) {
+            compact = distance < 0f
+            distance = 0f
+        }
+        return Offset.Zero
+    }
+}
+
+@Composable
+internal fun rememberScrollChromeState(enabled: Boolean, dragOnly: Boolean = false): ScrollChromeState {
+    val scrollingEnabled = rememberUpdatedState(enabled)
+    val threshold = with(LocalDensity.current) { 18.dp.toPx() }
+    return remember(threshold, dragOnly) { ScrollChromeState(threshold, { scrollingEnabled.value }, dragOnly) }
 }
 
 /**

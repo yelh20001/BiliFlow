@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.Placeholder
@@ -188,16 +189,17 @@ import kotlinx.coroutines.launch
     expandProgress: Float = 0f,
     horizontalPadding: Dp = 20.dp
 ) {
+    val liquid = isLiquidStyle()
     var viewing by remember(comment.id) { mutableIntStateOf(-1) }
     val safeProgress = expandProgress.coerceIn(0f, 1f)
     val spineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.34f * safeProgress)
-    val canToggle = comment.replies > 0 && onReplies != null
+    val toggleReplies = onReplies?.takeIf { comment.replies > 0 }
     val chevronRotation = 180f * safeProgress
     val metaText = remember(comment.time, comment.likes) { "${displayDate(comment.time)}  ·  ${count(comment.likes)} 赞" }
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (canToggle) Modifier.clickable(onClick = onReplies!!) else Modifier)
+            .then(if (toggleReplies != null) Modifier.clickable(onClick = toggleReplies) else Modifier)
             .then(
                 if (safeProgress > 0.02f && comment.replies > 0) {
                     Modifier.drawBehind {
@@ -219,40 +221,53 @@ import kotlinx.coroutines.launch
     ) {
         AsyncImage(comment.avatar, "评论者头像", Modifier.size(34.dp).clip(CircleShape))
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(comment.name, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    comment.name,
+                    Modifier.weight(1f),
+                    maxLines = if (toggleReplies != null) 1 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = if (liquid) FontWeight.SemiBold else FontWeight.Medium,
+                    style = if (liquid) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodySmall,
+                    color = if (liquid) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (toggleReplies != null) {
+                    val replyTint = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    Row(
+                        Modifier.clip(CircleShape)
+                            .background(
+                                if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                            )
+                            .clickable(role = Role.Button, onClick = toggleReplies)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            if (expanded) "收起 ${comment.replies} 条回复" else "${comment.replies} 条回复",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = replyTint
+                        )
+                        InterfaceIcon(
+                            Icons.Rounded.KeyboardArrowDown,
+                            if (expanded) "收起回复" else "展开回复",
+                            Modifier.size(15.dp).graphicsLayer { rotationZ = chevronRotation },
+                            tint = replyTint
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(6.dp))
             CommentMessage(comment)
             CommentPictureGrid(comment.pictures) { viewing = it }
             Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(metaText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (canToggle) {
-                    Surface(
-                        onClick = onReplies!!,
-                        shape = CircleShape,
-                        color = if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                if (expanded) "收起 ${comment.replies} 条回复" else "${comment.replies} 条回复",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            InterfaceIcon(
-                                Icons.Rounded.KeyboardArrowDown,
-                                if (expanded) "收起回复" else "展开回复",
-                                Modifier.size(15.dp).graphicsLayer { rotationZ = chevronRotation },
-                                tint = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
+            Text(metaText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             AnimatedVisibility(
                 visible = showPreview && !expanded && comment.preview.isNotEmpty(),
                 enter = expandVertically(spring(dampingRatio = 1f, stiffness = 380f)) + fadeIn(tween(180)),

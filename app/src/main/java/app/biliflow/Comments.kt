@@ -255,7 +255,7 @@ fun LazyListScope.commentItems(
 ) {
     if (showHeader) item("comments_header", contentType = "comments_header") {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp).testTag("comments_page_${state.page}_count_${state.items.size}_refresh_${state.refreshCount}"), verticalAlignment = Alignment.CenterVertically) {
-            Text("评论 · ${state.count}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(if (isLiquidStyle()) "全部评论" else "评论 · ${state.count}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             IconButton(onClick = { (onRefresh ?: { state.load(true) }).invoke() }, enabled = !state.loading) { SpinningRefreshIcon(state.loading, "刷新评论") }
         }
     }
@@ -291,6 +291,7 @@ fun LazyListScope.commentItems(
     onToggleReplies: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
+    val liquid = isLiquidStyle()
     val rawExpandProgress by animateFloatAsState(
         targetValue = if (expanded) 1f else 0f,
         animationSpec = spring(dampingRatio = 1f, stiffness = 380f),
@@ -304,7 +305,7 @@ fun LazyListScope.commentItems(
     val cornerRadius = (22f * expandProgress).dp
     val targetBg = MaterialTheme.colorScheme.surfaceContainerLow
     val containerColor = targetBg.copy(alpha = targetBg.alpha * expandProgress)
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = (0.28f * expandProgress).coerceIn(0f, 1f))
+    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f * expandProgress)
     val shape = RoundedCornerShape(cornerRadius)
 
     Column(modifier.fillMaxWidth()) {
@@ -314,7 +315,7 @@ fun LazyListScope.commentItems(
                 .padding(horizontal = outerHorizontal, vertical = outerVertical)
                 .clip(shape)
                 .background(containerColor, shape)
-                .then(if (expandProgress > 0.02f) Modifier.border(0.6.dp, borderColor, shape) else Modifier)
+                .then(if (!liquid && expandProgress > 0.02f) Modifier.border(0.6.dp, borderColor, shape) else Modifier)
         ) {
             CommentRow(
                 comment = root,
@@ -336,7 +337,7 @@ fun LazyListScope.commentItems(
                     shrinkTowards = Alignment.Top
                 ) + fadeOut(tween(170, easing = FastOutSlowInEasing))
             ) {
-                val blurMod = blurTransitionModifier(
+                val blurMod = if (liquid) Modifier else blurTransitionModifier(
                     maxBlur = 8.dp,
                     enterDurationMs = 250,
                     exitDurationMs = 170,

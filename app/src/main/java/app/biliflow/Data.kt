@@ -208,6 +208,7 @@ class BiliApi(private val session: AccountCookies, private val authorization: Ap
     }
     private var lastFeedIndex = 0L
     private val feedMetadata = mutableMapOf<String, Triple<String, String, String>>()
+    fun hasRecommendationMetadata(id: String) = id in feedMetadata
     suspend fun dislike(video: Video) {
         val (id, idx, goto) = feedMetadata[video.id] ?: error("此视频缺少推荐信息，请刷新后重试")
         val token = authorization.accessKey ?: error("请先登录并完成 App 授权")
@@ -345,6 +346,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var glassRefraction by mutableFloatStateOf(prefs.getFloat("glass_refraction_v2", 0.82f).coerceIn(0f, 1f)); private set
     var favorites by mutableStateOf(readList("favorites")); private set
     var history by mutableStateOf(readList("history")); private set
+    private fun recommendationCacheKey(): String? = when {
+        authorization.accessKey == null && account == null -> "recommend_preview_guest"
+        authorization.accountId != null -> "recommend_preview_${authorization.accountId}"
+        else -> null
+    }
     var feed by mutableStateOf(FeedState()); private set
     var query by mutableStateOf(""); private set
     var rooms by mutableStateOf<List<LiveRoom>>(emptyList()); private set
@@ -381,25 +387,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var qrJob: Job? = null
     private var authJob: Job? = null
     private var recommendIndex = 0
-    init { playback.horizontalSeek = horizontalSeek; playback.danmakuStyle = danmakuStyle; session.exportToWeb(); refreshAccount(); loadFeed() }
+    private var currentFeedSource: Triple<String, Boolean, String?>? = null
+    init {
+        playback.horizontalSeek = horizontalSeek
+        playback.danmakuStyle = danmakuStyle
+        loadFeed()
+        refreshAccount(importWeb = false)
+    }
     fun refreshAccount(importWeb: Boolean = true, reportMissing: Boolean = false) {
-        if (importWeb) session.importWebSession()
         if (accountLoading) return
+        if (importWeb) session.importWebSession()
         accountLoading = true; accountError = null
         authJob = viewModelScope.launch {
             try {
                 val previous = account?.id
+                val previousRecommendationKey = recommendationCacheKey()
                 account = api.currentAccount()
-                if (previous != account?.id) { watchLater.reset(account?.id); playback.clearQueue() }
                 appAuthorized = authorization.accessKey != null
-                if (account != null) session.exportToWeb()
-                if (previous != account?.id) { watchLater.reset(account?.id); playback.clearQueue(); query = ""; popularMode = false; loadFeed(); dynamicPosts = emptyList(); resetDynamicAuthors(); loadFollowedLive() }
+                if (previous != account?.id) {
+                    watchLater.reset(account?.id)
+                    playback.clearQueue()
+                    if (query.isBlank() && !popularMode && previousRecommendationKey != recommendationCacheKey()) loadFeed()
+                    dynamicPosts = emptyList()
+                    resetDynamicAuthors()
+                    loadFollowedLive()
+                }
                 if (reportMissing && account == null) accountError = "尚未检测到登录，请在官方页面完成验证后再试"
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { if (reportMissing) accountError = networkMessage(e) }
             finally { accountLoading = false }
         }
     }
+    fun syncWebCookies() = session.exportToWeb()
     fun startQrLogin() {
         qrJob?.cancel(); accountError = null; qrState = QrState(loading = true)
         qrJob = viewModelScope.launch {
@@ -577,29 +596,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearHistory() { history = emptyList(); save("history", history) }
     fun search(value: String) { query = value.trim(); popularMode = false; loadFeed() }
     fun showPopular() { query = ""; popularMode = true; loadFeed() }
+    private var retryAppend = false
+    fun retryFeed() = loadFeed(retryAppend)
     fun loadFeed(next: Boolean = false) {
         if (next && (feed.loading || !feed.more)) return
         feedJob?.cancel()
+        retryAppend = next
+        val requestedQuery = query
+        val requestedPopular = popularMode
+        val cacheKey = recommendationCacheKey().takeIf { requestedQuery.isBlank() && !requestedPopular }
+        val source = Triple(requestedQuery, requestedPopular, cacheKey)
         val page = if (next) feed.page + 1 else 1
-        val old = if (next) feed.videos else emptyList()
-        feed = FeedState(old, true, page = if (next) feed.page else 1)
+        val previous = if (currentFeedSource == source) feed.videos else emptyList()
+        currentFeedSource = source
+        feed = FeedState(previous, true, page = if (next) feed.page else 1)
         feedJob = viewModelScope.launch {
             try {
+                if (cacheKey != null && previous.isEmpty() && !next) {
+                    val cached = withContext(Dispatchers.IO) { readList(cacheKey) }
+                    if (cached.isNotEmpty()) feed = feed.copy(videos = cached)
+                }
                 val videos = when {
-                    query.isNotBlank() -> api.search(query, page)
-                    popularMode -> api.popular(page)
+                    requestedQuery.isNotBlank() -> api.search(requestedQuery, page)
+                    requestedPopular -> api.popular(page)
                     account != null && !appAuthorized -> error("请完成 App 推荐授权，以获取此账号的安卓推荐流")
-                    else -> loadUnseenRecommendations(next, seenRecommendations, old) { append ->
+                    else -> loadUnseenRecommendations(next, seenRecommendations, if (next) previous else emptyList()) { append ->
                         api.recommend(++recommendIndex, append)
                     }.ifEmpty {
                         error("暂时没有新的推荐视频，请重试")
                     }
                 }
-                feed = FeedState((feed.videos + videos).distinctBy { it.id }, page = page, more = videos.isNotEmpty())
+                // Persist only the bounded first page. Credentials and pagination cursors stay out of the cache.
+                if (cacheKey != null && !next) {
+                    prefs.edit().putString(cacheKey, JSONArray(videos.take(20).map { it.json() }).toString()).apply()
+                }
+                val result = if (next) (previous + videos).distinctBy { it.id } else videos.distinctBy { it.id }
+                feed = FeedState(result, page = page, more = videos.isNotEmpty())
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { feed = feed.copy(loading = false, error = networkMessage(e)) }
         }
     }
+
     fun loadLive() {
         if (liveLoading) return
         liveLoading = true; liveError = null

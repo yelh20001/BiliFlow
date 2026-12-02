@@ -50,6 +50,7 @@ object AppProtocol {
 class AppAuthorization(private val vault: SessionVault) {
     private var data = runCatching { JSONObject(vault.read() ?: "{}") }.getOrDefault(JSONObject())
     val accessKey: String? get() = data.optString("access_token").takeIf { it.isNotBlank() && data.optLong("expires_at") > System.currentTimeMillis() }
+    val accountId: Long? get() = data.optLong("mid").takeIf { it > 0 && accessKey != null }
     fun save(response: JSONObject) {
         val token = response.optJSONObject("token_info") ?: response
         val access = token.getString("access_token")

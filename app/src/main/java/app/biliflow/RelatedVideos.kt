@@ -62,7 +62,7 @@ fun LazyListScope.relatedItems(state: RelatedVideosState, open: (Video) -> Unit)
     items(count = visibleCount, key = { "related_${state.videos[it].id}" }, contentType = { "related_video" }) { index ->
         val value = state.videos[index]
         val openItem = remember(value.id, open) { { open(value) } }
-        Box(Modifier.padding(vertical = 8.dp)) { VideoCard(value, openItem) }
+        VideoCard(value, openItem, modifier = if (isLiquidStyle()) Modifier else Modifier.padding(vertical = 8.dp))
     }
     if (state.loading) item("related_loading", contentType = "related_loading") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(20.dp)) }
     state.error?.let { message -> item("related_error", contentType = "related_error") { ErrorCard(message, state::load) } }

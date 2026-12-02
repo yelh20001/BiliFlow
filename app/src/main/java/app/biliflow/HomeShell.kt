@@ -35,11 +35,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -71,46 +68,21 @@ import kotlin.math.roundToInt
     val keyboard = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
     val statusHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val initialHeaderHeight = 64.dp + statusHeight
+    val refined = LocalUiStyle.current == UiStyle.Refined
+    val toolbarHeight = if (refined) 72.dp else 64.dp
+    val initialHeaderHeight = toolbarHeight + statusHeight
     var headerPx by remember { mutableFloatStateOf(with(density) { initialHeaderHeight.toPx() }) }
     val topPadding = if (tab == 3) statusHeight else initialHeaderHeight
-    var compactBars by remember { mutableStateOf(false) }
-    val currentTab by rememberUpdatedState(tab)
-    val searching by rememberUpdatedState(searchOpen)
-    val compactThresholdPx = with(density) { 18.dp.toPx() }
-    val connection = remember(compactThresholdPx) {
-        object : NestedScrollConnection {
-            private var accumulatedY = 0f
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (currentTab == 2 || (currentTab == 1 && !searching)) {
-                    val dy = consumed.y
-                    if (dy != 0f) {
-                        if ((accumulatedY > 0f && dy < 0f) || (accumulatedY < 0f && dy > 0f)) {
-                            accumulatedY = 0f
-                        }
-                        accumulatedY += dy
-                        if (accumulatedY < -compactThresholdPx && !compactBars) {
-                            compactBars = true
-                            accumulatedY = 0f
-                        } else if (accumulatedY > compactThresholdPx && compactBars) {
-                            compactBars = false
-                            accumulatedY = 0f
-                        }
-                    }
-                }
-                return Offset.Zero
-            }
-        }
-    }
+    val chrome = rememberScrollChromeState(tab == 2 || (tab == 1 && !searchOpen))
     val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 } }
     val dynamicAtTop by remember { derivedStateOf { dynamicList.firstVisibleItemIndex == 0 && dynamicList.firstVisibleItemScrollOffset == 0 } }
-    LaunchedEffect(tab, searchOpen, model.dynamicAuthor?.id) { compactBars = false }
-    LaunchedEffect(atTop, dynamicAtTop, tab) { if ((tab == 1 && atTop) || (tab == 2 && dynamicAtTop)) compactBars = false }
-    LaunchedEffect(model.query, model.popularMode) { list.scrollToItem(0); compactBars = false }
+    LaunchedEffect(tab, searchOpen, model.dynamicAuthor?.id) { chrome.expand() }
+    LaunchedEffect(atTop, dynamicAtTop, tab) { if ((tab == 1 && atTop) || (tab == 2 && dynamicAtTop)) chrome.expand() }
+    LaunchedEffect(model.query, model.popularMode) { list.scrollToItem(0); chrome.expand() }
 
     // Permanent bars that smoothly compact on downward scroll & expand on upward scroll (zero HomeShell recomposition!)
     val compactProgressState = animateFloatAsState(
-        targetValue = if (compactBars && tab in 1..2 && !searchOpen) 1f else 0f,
+        targetValue = if (chrome.compact && tab in 1..2 && !searchOpen) 1f else 0f,
         animationSpec = spring(dampingRatio = 1f, stiffness = 360f),
         label = "permanent bars compact"
     )
@@ -130,7 +102,7 @@ import kotlin.math.roundToInt
     Box(Modifier.fillMaxSize()) {
         // Record an opaque base together with the pages: cross-fades must not
         // temporarily expose a transparent input to either glass surface.
-        Box(Modifier.fillMaxSize().nestedScroll(connection).hazeSource(haze).background(MaterialTheme.colorScheme.background)) {
+        Box(Modifier.fillMaxSize().nestedScroll(chrome).hazeSource(haze).background(MaterialTheme.colorScheme.background)) {
             AnimatedContent(targetState = tab, modifier = Modifier.fillMaxSize(), contentKey = { it }, label = "bottom navigation page",
                 transitionSpec = {
                     val direction = if (targetState > initialState) 1 else -1
@@ -145,7 +117,7 @@ import kotlin.math.roundToInt
                         when (page) {
                             0 -> NativeLiveScreen(model, openLive, login, topPadding)
                             1 -> VideoFeed(model, openVideo, login, list, topPadding)
-                            2 -> key(model.account?.id) { NativeDynamicScreen(model, openVideo, web, login, statusHeight + 64.dp, rootDynamicList, openDynamic,
+                            2 -> key(model.account?.id) { NativeDynamicScreen(model, openVideo, web, login, initialHeaderHeight, rootDynamicList, openDynamic,
                                 active = page == tab, onActiveList = { dynamicList = it }) }
                             else -> Box(Modifier.fillMaxSize().padding(top = topPadding)) { ProfileScreen(model, library, settings, login) }
                         }
@@ -194,7 +166,7 @@ import kotlin.math.roundToInt
                     .testTag("home_top_bar")
                     .onSizeChanged { headerPx = it.height.toFloat() }
                     .statusBarsPadding()
-                    .height(64.dp)
+                    .height(toolbarHeight)
                     .offset {
                         val cp = compactProgressState.value.coerceIn(0f, 1f)
                         IntOffset(0, -with(density) { (6f * cp).dp.toPx() }.roundToInt())
@@ -204,8 +176,56 @@ import kotlin.math.roundToInt
                 val barMaxWidth = maxWidth
                 val topBarScale: () -> Float = { 1f - 0.14f * compactProgressState.value.coerceIn(0f, 1f) }
 
+                if (refined && (tab != 1 || searchExpand < 0.40f)) {
+                    val headerAlpha = if (tab == 1) (1f - searchExpand / 0.40f).coerceIn(0f, 1f) else 1f
+                    Row(
+                        Modifier.fillMaxWidth().align(Alignment.Center).testTag("refined_home_header")
+                            .graphicsLayer { alpha = headerAlpha },
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val author = model.dynamicAuthor
+                        Text(
+                            if (tab == 1 && model.query.isBlank()) "视频" else title,
+                            Modifier.weight(1f).then(
+                                if (tab == 2 && author != null) Modifier.clickable { model.selectDynamicAuthor(null) } else Modifier
+                            ),
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        if (tab == 1) {
+                            if (model.query.isBlank()) {
+                                OolongTopGlassSegmentedCapsule(
+                                    options = listOf("推荐", "热门"),
+                                    selectedIndex = if (model.popularMode) 1 else 0,
+                                    onSelect = { if (it == 0) model.search("") else model.showPopular() },
+                                    haze = haze,
+                                    width = minOf(158.dp, barMaxWidth * 0.52f),
+                                    height = 46.dp,
+                                    scale = topBarScale
+                                )
+                            } else {
+                                LiquidGlassCircleButton(onClick = { setInput(""); model.search("") }, haze = haze) {
+                                    InterfaceIcon(Icons.Rounded.Close, "清除搜索", Modifier.size(20.dp))
+                                }
+                            }
+                        } else {
+                            val refreshing = if (tab == 0) model.liveLoading || model.followedLiveLoading else model.dynamicLoading
+                            LiquidGlassCircleButton(
+                                onClick = { if (tab == 0) model.loadLive() else model.loadDynamic() },
+                                haze = haze, enabled = !refreshing, scale = topBarScale
+                            ) {
+                                SpinningRefreshIcon(refreshing, if (tab == 0) "刷新直播" else "刷新动态", Modifier.size(20.dp))
+                            }
+                            LiquidGlassCircleButton(onClick = settings, haze = haze, scale = topBarScale) {
+                                InterfaceIcon(Icons.Rounded.Tune, "外观设置", Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+
                 // Left floating glass action on Dynamic / Live
-                if (tab != 1) {
+                if (!refined && tab != 1) {
                     val refreshing = if (tab == 0) model.liveLoading || model.followedLiveLoading else model.dynamicLoading
                     LiquidGlassCircleButton(
                         onClick = {
@@ -224,7 +244,7 @@ import kotlin.math.roundToInt
 
                 // Center Oolong floating crystal glass segmented pill / title pill (smoothly yields when search morphs open)
                 val centerAlpha = if (tab == 1) (1f - searchExpand * 2.2f).coerceIn(0f, 1f) else 1f
-                if (centerAlpha > 0.01f) {
+                if (!refined && centerAlpha > 0.01f) {
                     val centerScale: () -> Float = { topBarScale() * (1f - 0.14f * searchExpand) }
                     Box(
                         Modifier
@@ -260,7 +280,7 @@ import kotlin.math.roundToInt
                 }
 
                 // Right floating glass button: on Video tab, continuously morphs between 44dp Search circle and full-width glass search pill!
-                if (tab == 1) {
+                if (tab == 1 && (!refined || searchOpen || searchExpand > 0.01f)) {
                     val pillWidth = 44.dp + (barMaxWidth - 44.dp) * searchExpand
                     val pillHeight = 44.dp + 2.dp * searchExpand
                     val searchContentAlpha = ((searchExpand - 0.28f) / 0.72f).coerceIn(0f, 1f)
@@ -370,7 +390,7 @@ import kotlin.math.roundToInt
                             }
                         }
                     }
-                } else {
+                } else if (!refined && tab != 1) {
                     LiquidGlassCircleButton(
                         onClick = settings,
                         haze = haze,
@@ -383,24 +403,44 @@ import kotlin.math.roundToInt
                 }
             }
         } }
-        FloatingBottomBar(
-            selected = tab,
-            onSelect = { selected ->
-                compactBars = false
-                if (tab == 1 && selected == 1) {
-                    if (atTop) model.loadFeed() else scope.launch { list.animateScrollToItem(0) }
-                } else if (tab == 2 && selected == 2) {
-                    if (dynamicAtTop) model.loadDynamic() else scope.launch { dynamicList.animateScrollToItem(0) }
-                } else onTab(selected)
-            },
-            haze = haze,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .testTag("home_bottom_bar")
-                .onSizeChanged { onBottomBarHeight(it.height) },
-            accountAvatar = model.account?.avatar,
-            compactProgress = { compactProgressState.value.coerceIn(0f, 1f) }
-        )
+        val selectDestination: (Int) -> Unit = { selected ->
+            chrome.expand()
+            if (tab == 1 && selected == 1) {
+                if (atTop) model.loadFeed() else scope.launch { list.animateScrollToItem(0) }
+            } else if (tab == 2 && selected == 2) {
+                if (dynamicAtTop) model.loadDynamic() else scope.launch { dynamicList.animateScrollToItem(0) }
+            } else {
+                if (selected != tab) keyboard?.hide()
+                onTab(selected)
+            }
+        }
+        val navigationModifier = Modifier.align(Alignment.BottomCenter).testTag("home_bottom_bar")
+            .onSizeChanged { onBottomBarHeight(it.height) }
+        if (refined) {
+            RefinedBottomNavigation(
+                selected = tab,
+                onSelect = selectDestination,
+                onSearch = {
+                    if (tab == 1 && searchOpen) {
+                        runCatching { searchFocus.requestFocus() }
+                        keyboard?.show()
+                    } else {
+                        if (tab != 1) onTab(1)
+                        setSearchOpen(true)
+                    }
+                },
+                searchOpen = searchOpen && tab == 1,
+                haze = haze,
+                compact = chrome.compact && tab in 1..2 && !searchOpen,
+                modifier = navigationModifier
+            )
+        } else {
+            FloatingBottomBar(
+                selected = tab, onSelect = selectDestination, haze = haze,
+                modifier = navigationModifier, accountAvatar = model.account?.avatar,
+                compactProgress = { compactProgressState.value.coerceIn(0f, 1f) }
+            )
+        }
         if (showGestureBlurVeil) {
             Box(
                 Modifier

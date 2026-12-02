@@ -4,6 +4,7 @@ import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -14,6 +15,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -26,6 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
@@ -36,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -49,18 +55,25 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -83,7 +96,13 @@ import dev.chrisbanes.haze.hazeSource
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class UiStyle { Classic, Liquid }
+enum class UiStyle(val preference: String, val title: String) {
+    Liquid("liquid", "液态玻璃 · Oolong"),
+    Classic("classic", "经典磨砂"),
+    Refined("ios27", "重构版 · iOS 27");
+
+    val usesGlass: Boolean get() = this != Classic
+}
 
 @Immutable
 data class GlassConfig(
@@ -143,9 +162,9 @@ fun Modifier.backdropDepthBlur(blurred: Boolean): Modifier = composed {
 }
 
 @Composable
-fun isLiquidStyle(): Boolean = LocalUiStyle.current == UiStyle.Liquid
+fun isLiquidStyle(): Boolean = LocalUiStyle.current.usesGlass
 
-fun parseUiStyle(value: String): UiStyle = if (value == "classic") UiStyle.Classic else UiStyle.Liquid
+fun parseUiStyle(value: String): UiStyle = UiStyle.entries.firstOrNull { it.preference == value } ?: UiStyle.Liquid
 
 /** Fallback Oolong editorial palette for Android < 12 (Android 12+ uses dynamic wallpaper color schemes). */
 fun liquidColorScheme(dark: Boolean): ColorScheme = if (dark) {
@@ -209,7 +228,7 @@ fun isDarkSurface(): Boolean {
  * - Empirical rapid exponential boundary-decay profile: exp(-t / 0.225) * (1 - t^2)^2
  * - Smooth optical fold inside the curved glass lip (refractionFold)
  * - RGB chromatic dispersion along the curved bezel + chroma vibrancy boost
- * - Touch-follow optical interaction lighting
+ * - Touch-follow optical deformation
  * - ZERO thin bright rim highlight stroke (per user preference)
  */
 private const val OOLONG_OPTICAL_GLASS_AGSL = """
@@ -225,7 +244,6 @@ uniform float touchAlpha;
 uniform float rippleProgress;
 uniform float4 dropletRect;
 uniform float dropletAlpha;
-uniform float darkMode;
 
 float smootherstep(float x) {
     float t = clamp(x, 0.0, 1.0);
@@ -238,11 +256,11 @@ float sdRoundedRect(float2 p, float2 halfSize, float r) {
 }
 
 float2 sdNormal(float2 p, float2 halfSize, float r) {
-    float e = 1.25;
-    float dx = sdRoundedRect(p + float2(e, 0.0), halfSize, r) - sdRoundedRect(p - float2(e, 0.0), halfSize, r);
-    float dy = sdRoundedRect(p + float2(0.0, e), halfSize, r) - sdRoundedRect(p - float2(0.0, e), halfSize, r);
-    float2 g = float2(dx, dy);
-    return g / max(length(g), 0.0001);
+    float2 q = abs(p) - halfSize + float2(r);
+    float2 corner = max(q, float2(0.0));
+    float len = length(corner);
+    float2 axis = q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0);
+    return sign(p) * (len > 0.001 ? corner / len : axis);
 }
 
 half4 main(float2 coord) {
@@ -252,7 +270,7 @@ half4 main(float2 coord) {
     float sd = sdRoundedRect(p, halfSize, r);
 
     float edgeDist = max(-sd, 0.0);
-    float w = max(edgeRefractionWidth, 1.0);
+    float w = max(min(edgeRefractionWidth, min(halfSize.x, halfSize.y) * 0.85), 1.0);
     float t = clamp(edgeDist / w, 0.0, 1.0);
     float cutoff = max(1.0 - t * t, 0.0);
     // Oolong empirical clear-glass profile: dramatic crisp bend at bezel lip, crystal flat interior
@@ -265,11 +283,11 @@ half4 main(float2 coord) {
     float foldedProfile = mix(profile, profile * 0.02, foldWeight);
 
     float2 n = sdNormal(p, halfSize, r);
-    float2 offset = -n * foldedProfile * refractionAmount;
+    float bend = min(refractionAmount, min(halfSize.x, halfSize.y) * 0.80);
+    float2 offset = -n * foldedProfile * bend;
 
-    // 1. Touch-localized convex lens magnification + illumination bloom + expanding optical ripple
+    // 1. Touch-localized convex lens magnification and expanding optical ripple
     float localDisp = dispersion;
-    float illumination = 0.0;
     if (touchAlpha > 0.001) {
         float2 toTouch = coord - touchPos;
         float touchD = length(toTouch);
@@ -278,9 +296,8 @@ half4 main(float2 coord) {
         float2 touchDir = touchD > 0.001 ? (toTouch / touchD) : float2(0.0);
         // Convex liquid lens pulls background slightly toward touch center (magnifies under fingertip)
         float lensCurve = exp(-u * u * 2.0);
-        offset += -touchDir * (u * lensCurve * touchAlpha * 18.0);
+        offset += -touchDir * (u * lensCurve * touchAlpha * bend * 0.80);
         localDisp += lensCurve * touchAlpha * 0.11;
-        illumination += exp(-u * u * 1.55) * touchAlpha * (darkMode > 0.5 ? 0.20 : 0.13);
     }
     if (rippleProgress > 0.001 && rippleProgress < 0.999) {
         float2 toTouch = coord - touchPos;
@@ -291,9 +308,8 @@ half4 main(float2 coord) {
         float distFromRing = (touchD - ringR) / band;
         float ringEnv = exp(-distFromRing * distFromRing * 2.2) * (1.0 - rippleProgress);
         float2 ringDir = touchD > 0.001 ? (toTouch / touchD) : float2(0.0);
-        // Subtle optical wave refraction + soft light shimmer as the ripple sweeps across the glass
-        offset += ringDir * (-distFromRing * ringEnv * 11.0);
-        illumination += ringEnv * (darkMode > 0.5 ? 0.16 : 0.11);
+        // Subtle optical wave refraction as the ripple sweeps across the glass
+        offset += ringDir * (-distFromRing * ringEnv * bend * 0.45);
     }
 
     // 2. Floating Droplet Lens for interactive tab bars & segmented capsules (real optical magnification)
@@ -309,40 +325,36 @@ half4 main(float2 coord) {
             float2 dn = sdNormal(dp, dHalf, dR);
             // Meniscus edge bend + gentle center magnification (~8%)
             float meniscus = exp(-dT / 0.28) * (1.0 - dT * dT);
-            float2 lensOffset = -dp * (0.085 * (1.0 - meniscus * 0.5)) - dn * (meniscus * 14.0);
+            float2 lensOffset = -dp * (0.085 * (1.0 - meniscus * 0.5)) - dn * (meniscus * min(bend, dR) * 0.7);
             offset += lensOffset * (inside * dropletAlpha);
             localDisp += meniscus * inside * dropletAlpha * 0.14;
-            // Soft internal spherical specular gradient (no thin rim stroke)
-            float dome = clamp(1.0 - length(dp / max(dHalf, float2(1.0))) * 0.65, 0.0, 1.0);
-            float topGlow = clamp(0.5 - dp.y / max(dHalf.y * 2.2, 1.0), 0.0, 1.0);
-            illumination += inside * dropletAlpha * (dome * 0.08 + topGlow * 0.07) * (darkMode > 0.5 ? 1.25 : 0.90);
         }
     }
 
-    float2 minC = float2(2.0);
-    float2 maxC = max(size - float2(2.0), minC);
-    float2 cR = clamp(coord + offset * (1.0 + localDisp), minC, maxC);
-    float2 cG = clamp(coord + offset, minC, maxC);
-    float2 cB = clamp(coord + offset * (1.0 - localDisp), minC, maxC);
+    // Sample the unclipped backdrop at texel centers. AGSL inputs and outputs are premultiplied.
+    float2 minC = float2(0.5);
+    float2 maxC = size - minC;
+    float2 center = clamp(coord + offset, minC, maxC);
+    half4 green = content.eval(center);
+    if (green.a <= 0.001) return half4(0.0);
+    half4 red = content.eval(clamp(coord + offset * (1.0 + localDisp), minC, maxC));
+    half4 blue = content.eval(clamp(coord + offset * (1.0 - localDisp), minC, maxC));
+    half3 rgb = green.rgb / green.a;
+    if (red.a > 0.001) rgb.r = red.r / red.a;
+    if (blue.a > 0.001) rgb.b = blue.b / blue.a;
 
-    half4 colG = content.eval(cG);
-    half4 colR = content.eval(cR);
-    half4 colB = content.eval(cB);
-    half3 fallbackRgb = darkMode > 0.5 ? half3(0.10, 0.10, 0.12) : half3(0.95, 0.95, 0.97);
-    half3 baseG = mix(fallbackRgb, colG.rgb, colG.a);
-    half rCh = colR.a > 0.5 ? mix(fallbackRgb.r, colR.r, colR.a) : baseG.r;
-    half bCh = colB.a > 0.5 ? mix(fallbackRgb.b, colB.b, colB.a) : baseG.b;
-    half4 color = half4(rCh, baseG.g, bCh, 1.0);
-
-    // Subtle vibrancy / chroma lift so refracted feed stays crystalline and vivid like Oolong
-    half luma = dot(color.rgb, half3(0.299, 0.587, 0.114));
-    color.rgb = clamp(mix(half3(luma), color.rgb, half(chromaMult)), half3(0.0), half3(1.0));
-
-    if (illumination > 0.001) {
-        color.rgb = clamp(color.rgb + half3(illumination), half3(0.0), half3(1.0));
+    // Diffuse nearby backdrop colors across the curved lip, keeping the center clear.
+    float lip = (1.0 - smoothstep(0.0, 1.0, t)) * clamp(refractionAmount / w, 0.0, 1.0);
+    if (lip > 0.001) {
+        float2 tangent = float2(-n.y, n.x) * w * 0.34;
+        half4 scatter = content.eval(clamp(center + tangent, minC, maxC))
+                      + content.eval(clamp(center - tangent, minC, maxC));
+        if (scatter.a > 0.001) rgb = mix(rgb, scatter.rgb / scatter.a, half(0.28 * lip));
     }
 
-    return color;
+    half luma = dot(rgb, half3(0.299, 0.587, 0.114));
+    rgb = mix(half3(luma), rgb, half(chromaMult));
+    return half4(clamp(rgb, half3(0.0), half3(1.0)) * green.a, green.a);
 }
 """
 
@@ -359,8 +371,7 @@ private fun buildOpticalRenderEffect(
     touchAlpha: Float,
     rippleProgress: Float,
     dropletRect: Rect,
-    dropletAlpha: Float,
-    darkMode: Boolean
+    dropletAlpha: Float
 ): androidx.compose.ui.graphics.RenderEffect {
     shader.setFloatUniform("size", size.width.toFloat(), size.height.toFloat())
     shader.setFloatUniform("cornerRadius", cornerRadiusPx)
@@ -371,9 +382,8 @@ private fun buildOpticalRenderEffect(
     shader.setFloatUniform("touchPos", touchPos.x, touchPos.y)
     shader.setFloatUniform("touchAlpha", touchAlpha)
     shader.setFloatUniform("rippleProgress", rippleProgress)
-    shader.setFloatUniform("dropletRect", dropletRect.left, dropletRect.top, dropletRect.right, dropletRect.bottom)
+    shader.setFloatUniform("dropletRect", dropletRect.center.x, dropletRect.center.y, dropletRect.width / 2f, dropletRect.height / 2f)
     shader.setFloatUniform("dropletAlpha", dropletAlpha)
-    shader.setFloatUniform("darkMode", if (darkMode) 1f else 0f)
     return RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
 }
 
@@ -393,7 +403,9 @@ fun Modifier.liquidOpticalRefraction(
     bezelWidth: Dp = 22.dp,
     maxDisplacement: Dp = 30.dp
 ): Modifier = composed {
-    if (Build.VERSION.SDK_INT < 33 || config.refraction <= 0.01f) return@composed this.clip(clipShape)
+    if (Build.VERSION.SDK_INT < 33 || config.refraction <= 0.01f) {
+        return@composed this.clip(clipShape)
+    }
     val density = LocalDensity.current
     val dark = isDarkSurface()
     val shader = remember { RuntimeShader(OOLONG_OPTICAL_GLASS_AGSL) }
@@ -422,10 +434,8 @@ fun Modifier.liquidOpticalRefraction(
         var effect: androidx.compose.ui.graphics.RenderEffect? = null
     } }
 
-    this
+    this.clip(clipShape)
         .graphicsLayer {
-            shape = clipShape
-            clip = true
             val mw = size.width.roundToInt()
             val mh = size.height.roundToInt()
             if (mw > 2 && mh > 2) {
@@ -478,11 +488,12 @@ fun Modifier.liquidOpticalRefraction(
                         touchAlpha = quantizedAlpha,
                         rippleProgress = quantizedRipple,
                         dropletRect = activeDroplet,
-                        dropletAlpha = quantizedDropletAlpha,
-                        darkMode = dark
+                        dropletAlpha = quantizedDropletAlpha
                     )
                 }
                 renderEffect = cache.effect
+            } else {
+                renderEffect = null
             }
         }
 }
@@ -948,14 +959,12 @@ fun OolongTopGlassSegmentedCapsule(
         animationSpec = if (scrubbing) spring(dampingRatio = 0.88f, stiffness = 860f) else spring(dampingRatio = 0.82f, stiffness = 460f),
         label = "top capsule index"
     )
-    val density = LocalDensity.current
     val activeContentColor = crystalActiveContentColor()
-    val dark = isDarkSurface()
 
-    val dropletRect = remember(capsuleSize, animatedIndex, options.size, touchGlow, dragStretch) {
+    val dropletRect = remember(capsuleSize, height, animatedIndex, options.size, touchGlow, dragStretch) {
         if (capsuleSize.width <= 2 || capsuleSize.height <= 2 || options.isEmpty()) Rect.Zero
         else {
-            val padPx = with(density) { 4.dp.toPx() }
+            val padPx = capsuleSize.height * (4.dp / height)
             val innerW = (capsuleSize.width - padPx * 2f).coerceAtLeast(1f)
             val segW = innerW / options.size
             val cx = padPx + (animatedIndex + 0.5f) * segW
@@ -964,7 +973,7 @@ fun OolongTopGlassSegmentedCapsule(
             val sy = 1f + 0.035f * touchGlow - dragStretch * 0.35f
             val hw = (segW * 0.5f * sx).coerceAtLeast(1f)
             val hh = ((capsuleSize.height - padPx * 2f) * 0.5f * sy).coerceAtLeast(1f)
-            Rect(cx, cy, hw, hh)
+            Rect(cx - hw, cy - hh, cx + hw, cy + hh)
         }
     }
 
@@ -996,35 +1005,44 @@ fun OolongTopGlassSegmentedCapsule(
                     scrubPosition = ((down.position.x / w) * count - 0.5f).coerceIn(0f, (count - 1).toFloat())
                     hovered = target
                     var dragged = false
-                    var cancelled = false
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) { change.consume(); break }
-                        val dxStep = change.position.x - lastX
-                        lastX = change.position.x
-                        scrubVelocity = scrubVelocity * 0.55f + (dxStep / (w / count).coerceAtLeast(1f)) * 4.2f
-                        touchPos = change.position
-                        if (abs(change.position.x - down.position.x) > viewConfiguration.touchSlop * 0.5f) dragged = true
-                        scrubPosition = ((change.position.x / w) * count - 0.5f).coerceIn(0f, (count - 1).toFloat())
-                        val next = ((change.position.x / w) * count).toInt().coerceIn(0, count - 1)
-                        if (next != target) {
-                            target = next
-                            hovered = next
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    try {
+                        var cancelled = false
+                        var released = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed) break
+                            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) dragged = true
+                            if (!change.pressed) {
+                                released = change.position.y in -capsuleSize.height * 1.4f..capsuleSize.height * 2.4f
+                                change.consume()
+                                break
+                            }
+                            val dxStep = change.position.x - lastX
+                            lastX = change.position.x
+                            scrubVelocity = scrubVelocity * 0.55f + (dxStep / (w / count).coerceAtLeast(1f)) * 4.2f
+                            touchPos = change.position
+                            scrubPosition = ((change.position.x / w) * count - 0.5f).coerceIn(0f, (count - 1).toFloat())
+                            val next = ((change.position.x / w) * count).toInt().coerceIn(0, count - 1)
+                            if (next != target) {
+                                target = next
+                                hovered = next
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            if (dragged) change.consume()
+                            if (change.position.y < -capsuleSize.height * 1.4f || change.position.y > capsuleSize.height * 2.4f) cancelled = true
                         }
-                        if (dragged) change.consume()
-                        if (change.position.y < -capsuleSize.height * 1.4f || change.position.y > capsuleSize.height * 2.4f) cancelled = true
-                    }
-                    if (!cancelled) {
-                        if (target != currentSelected) {
-                            pendingSelected = target
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (released && !cancelled && (!dragged || target != currentSelected)) {
+                            if (target != currentSelected) {
+                                pendingSelected = target
+                                if (!dragged) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            currentOnSelect(target)
                         }
-                        currentOnSelect(target)
+                    } finally {
+                        scrubVelocity = 0f
+                        scrubbing = false
                     }
-                    scrubVelocity = 0f
-                    scrubbing = false
                 }
             },
         contentModifier = Modifier.height(height).width(width),
@@ -1034,7 +1052,8 @@ fun OolongTopGlassSegmentedCapsule(
                     .fillMaxSize()
                     .then(
                         when {
-                            haze == null -> Modifier.clip(capsuleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f))
+                            haze == null -> Modifier.clip(capsuleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f))
                             liquid -> Modifier
                                 .liquidOpticalRefraction(
                                     cornerRadius = height / 2,
@@ -1044,7 +1063,7 @@ fun OolongTopGlassSegmentedCapsule(
                                     touchAlpha = opticalGlow,
                                     rippleProgress = rippleProgress,
                                     dropletRect = dropletRect,
-                                    dropletAlpha = opticalGlow,
+                                    dropletAlpha = 0.22f + 0.78f * opticalGlow,
                                     bezelWidth = 16.dp,
                                     maxDisplacement = 24.dp
                                 )
@@ -1057,16 +1076,6 @@ fun OolongTopGlassSegmentedCapsule(
     ) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
             val segWidth = maxWidth / options.size
-            val glow = opticalGlow.coerceIn(0f, 1f)
-            val sheenOverlay = if (glow > 0.001f) {
-                Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = (if (dark) 0.14f else 0.24f) * glow),
-                        Color.Transparent,
-                        Color.White.copy(alpha = (if (dark) 0.04f else 0.10f) * glow)
-                    )
-                )
-            } else null
             Box(
                 Modifier
                     .offset(x = segWidth * animatedIndex)
@@ -1078,7 +1087,6 @@ fun OolongTopGlassSegmentedCapsule(
                     }
                     .clip(CircleShape)
                     .background(pillFill)
-                    .then(if (sheenOverlay != null) Modifier.background(sheenOverlay) else Modifier)
             )
             Row(Modifier.fillMaxSize()) {
                 options.forEachIndexed { idx, label ->
@@ -1098,7 +1106,17 @@ fun OolongTopGlassSegmentedCapsule(
                             .weight(1f)
                             .fillMaxHeight()
                             .graphicsLayer { scaleX = labelScale; scaleY = labelScale }
-                            .semantics { selected = safeSelected == idx; contentDescription = label },
+                            .semantics {
+                                selected = safeSelected == idx
+                                contentDescription = label
+                                if (liquid) {
+                                    role = Role.Tab
+                                    onClick {
+                                        currentOnSelect(idx)
+                                        true
+                                    }
+                                }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         InterfaceLabel(
@@ -1127,10 +1145,16 @@ fun OolongTopGlassTitlePill(
     val config = LocalGlassConfig.current
     val liquid = isLiquidStyle()
     val interactionSource = remember { MutableInteractionSource() }
+    val touch = rememberLiquidTouchState()
+    val pressure by animateFloatAsState(if (touch.pressed) 1f else 0f, label = "title pressure")
     ScaledGlassLayout(
         scale = scale,
         modifier = modifier
-            .then(if (onClick != null) Modifier.pressScale(interactionSource, 0.94f) else Modifier)
+            .then(when {
+                onClick == null -> Modifier
+                liquid -> Modifier.liquidTouchDeform(touch)
+                else -> Modifier.pressScale(interactionSource, 0.94f)
+            })
             .then(
                 if (onClick != null) Modifier.clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
                 else Modifier
@@ -1145,6 +1169,9 @@ fun OolongTopGlassTitlePill(
                             Modifier
                                 .liquidOpticalRefraction(
                                     cornerRadius = 23.dp,
+                                    touchPos = touch.position,
+                                    touchAlpha = pressure,
+                                    rippleProgress = touch.rippleProgress,
                                     config = config,
                                     clipShape = CircleShape,
                                     bezelWidth = 16.dp,
@@ -1255,6 +1282,7 @@ fun LiquidScreenTopBar(
     includeStatusBarPadding: Boolean = true,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
+    val refined = LocalUiStyle.current == UiStyle.Refined
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1263,13 +1291,13 @@ fun LiquidScreenTopBar(
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        LiquidGlassCircleButton(onClick = onBack, size = 38.dp) {
+        LiquidGlassCircleButton(onClick = onBack, size = if (refined) 44.dp else 38.dp) {
             InterfaceIcon(Icons.AutoMirrored.Rounded.ArrowBack, backDescription, Modifier.size(20.dp))
         }
         Spacer(Modifier.width(12.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
+            style = if (refined) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false,
@@ -1277,7 +1305,8 @@ fun LiquidScreenTopBar(
             modifier = Modifier.weight(1f)
         )
         Row(
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = if (refined) Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow, CircleShape) else Modifier,
+            horizontalArrangement = Arrangement.spacedBy(if (refined) 0.dp else 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             content = actions
         )
@@ -1288,7 +1317,7 @@ fun LiquidScreenTopBar(
  * Oolong-matched Interactive Crystal Liquid Glass Floating Bottom Bar:
  * - Compact centered capsule (~332dp max width) just like Oolong
  * - Real GPU AGSL exponential-decay optical refraction + vibrancy boost (ZERO thin rim stroke, ZERO shadow split)
- * - Continuous horizontal finger-scrubbing + elastic pill stretch + touch-follow glow + haptics
+ * - Continuous horizontal finger-scrubbing + elastic pill stretch + touch-follow refraction + haptics
  * - Displays user's real circular avatar on the "我的" tab when signed in
  */
 @Composable
@@ -1350,20 +1379,19 @@ fun LiquidFloatingBottomBar(
     )
     val density = LocalDensity.current
     val activeContentColor = crystalActiveContentColor()
-    val dark = isDarkSurface()
 
     val dropletRect = remember(barSize, animatedIndex, pillScaleX, pillScaleY) {
         if (barSize.width <= 2 || barSize.height <= 2) Rect.Zero
         else {
             val count = Destination.entries.size
-            val padPx = with(density) { 4.dp.toPx() }
+            val padPx = barSize.height * (4f / 62f)
             val innerW = (barSize.width - padPx * 2f).coerceAtLeast(1f)
             val segW = innerW / count
             val cx = padPx + (animatedIndex + 0.5f) * segW
             val cy = barSize.height * 0.5f
             val hw = (segW * 0.5f * pillScaleX).coerceAtLeast(1f)
             val hh = ((barSize.height - padPx * 2f) * 0.5f * pillScaleY).coerceAtLeast(1f)
-            Rect(cx, cy, hw, hh)
+            Rect(cx - hw, cy - hh, cx + hw, cy + hh)
         }
     }
 
@@ -1409,36 +1437,44 @@ fun LiquidFloatingBottomBar(
                         scrubPosition = startPos
                         hoveredTab = targetIndex
                         var dragged = false
-                        var cancelled = false
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) { change.consume(); break }
-                            val dxStep = change.position.x - lastX
-                            lastX = change.position.x
-                            scrubVelocity = scrubVelocity * 0.55f + (dxStep / (width / count).coerceAtLeast(1f)) * 4.5f
-                            touchPos = change.position
-                            val dx = abs(change.position.x - down.position.x)
-                            if (dx > viewConfiguration.touchSlop * 0.5f) dragged = true
-                            scrubPosition = ((change.position.x / width) * count - 0.5f).coerceIn(0f, (count - 1).toFloat())
-                            val nextIdx = ((change.position.x / width) * count).toInt().coerceIn(0, count - 1)
-                            if (nextIdx != targetIndex) {
-                                targetIndex = nextIdx
-                                hoveredTab = nextIdx
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        try {
+                            var cancelled = false
+                            var released = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (change.isConsumed) break
+                                if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) dragged = true
+                                if (!change.pressed) {
+                                    released = change.position.y in -barSize.height * 1.2f..barSize.height * 2.2f
+                                    change.consume()
+                                    break
+                                }
+                                val dxStep = change.position.x - lastX
+                                lastX = change.position.x
+                                scrubVelocity = scrubVelocity * 0.55f + (dxStep / (width / count).coerceAtLeast(1f)) * 4.5f
+                                touchPos = change.position
+                                scrubPosition = ((change.position.x / width) * count - 0.5f).coerceIn(0f, (count - 1).toFloat())
+                                val nextIdx = ((change.position.x / width) * count).toInt().coerceIn(0, count - 1)
+                                if (nextIdx != targetIndex) {
+                                    targetIndex = nextIdx
+                                    hoveredTab = nextIdx
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                if (dragged) change.consume()
+                                if (change.position.y < -barSize.height * 1.2f || change.position.y > barSize.height * 2.2f) cancelled = true
                             }
-                            if (dragged) change.consume()
-                            if (change.position.y < -barSize.height * 1.2f || change.position.y > barSize.height * 2.2f) cancelled = true
-                        }
-                        if (!cancelled) {
-                            if (targetIndex != currentSelected) {
-                                pendingSelected = targetIndex
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (released && !cancelled && (!dragged || targetIndex != currentSelected)) {
+                                if (targetIndex != currentSelected) {
+                                    pendingSelected = targetIndex
+                                    if (!dragged) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                currentOnSelect(targetIndex)
                             }
-                            currentOnSelect(targetIndex)
+                        } finally {
+                            scrubVelocity = 0f
+                            scrubbing = false
                         }
-                        scrubVelocity = 0f
-                        scrubbing = false
                     }
                 },
             contentModifier = Modifier
@@ -1461,7 +1497,7 @@ fun LiquidFloatingBottomBar(
                                         touchAlpha = opticalGlow,
                                         rippleProgress = rippleProgress,
                                         dropletRect = dropletRect,
-                                        dropletAlpha = opticalGlow,
+                                        dropletAlpha = 0.22f + 0.78f * opticalGlow,
                                         bezelWidth = 22.dp,
                                         maxDisplacement = 30.dp
                                     )
@@ -1475,16 +1511,6 @@ fun LiquidFloatingBottomBar(
         ) {
             BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
                 val itemWidth = maxWidth / 4
-                val glow = opticalGlow.coerceIn(0f, 1f)
-                val sheenOverlay = if (glow > 0.001f) {
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = (if (dark) 0.16f else 0.26f) * glow),
-                            Color.Transparent,
-                            Color.White.copy(alpha = (if (dark) 0.04f else 0.10f) * glow)
-                        )
-                    )
-                } else null
                 Box(
                     modifier = Modifier
                         .offset(x = itemWidth * animatedIndex)
@@ -1493,7 +1519,6 @@ fun LiquidFloatingBottomBar(
                         .graphicsLayer { scaleX = pillScaleX; scaleY = pillScaleY }
                         .clip(CircleShape)
                         .background(pillFill)
-                        .then(if (sheenOverlay != null) Modifier.background(sheenOverlay) else Modifier)
                 )
                 Row(Modifier.fillMaxSize()) {
                     Destination.entries.forEachIndexed { index, destination ->
@@ -1637,21 +1662,6 @@ fun LiquidSegmentedControl(
     }
 }
 
-/** Apple HIG grouped inset container card. */
-@Composable
-fun LiquidGroupedCard(
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(content = content)
-    }
-}
-
 /** Oolong open monochrome list row (clean icon + title + optional trailing value & chevron, no boxed clutter). */
 @Composable
 fun OolongPlainRow(
@@ -1757,6 +1767,8 @@ fun GlassSettingsDialog(
     onDismiss: () -> Unit
 ) {
     val previewHaze = remember { HazeState() }
+    val previewTouch = rememberLiquidTouchState()
+    val previewPressure by animateFloatAsState(if (previewTouch.pressed) 1f else 0f, label = "preview pressure")
     val previewConfig = GlassConfig(transparency, blurDp, refraction)
     val pillFill = crystalActivePillColor()
     val presetIndex = when {
@@ -1816,7 +1828,8 @@ fun GlassSettingsDialog(
                         Modifier
                             .padding(horizontal = 16.dp)
                             .fillMaxWidth()
-                            .height(56.dp),
+                            .height(56.dp)
+                            .liquidTouchDeform(previewTouch),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
@@ -1825,6 +1838,9 @@ fun GlassSettingsDialog(
                                 .liquidOpticalRefraction(
                                     cornerRadius = 28.dp,
                                     config = previewConfig,
+                                    touchPos = previewTouch.position,
+                                    touchAlpha = previewPressure,
+                                    rippleProgress = previewTouch.rippleProgress,
                                     clipShape = CircleShape,
                                     bezelWidth = 20.dp,
                                     maxDisplacement = 28.dp
@@ -1911,16 +1927,12 @@ fun GlassSettingsDialog(
     }
 }
 
-/**
- * Live 1/4-res video frame snapshot shared by video player Liquid Glass controls.
- * Avoids wrapping `AndroidView(PlayerView)` in `hazeSource` (which causes black video on Android 15)
- * while feeding real live video pixels into GPU blur + Oolong AGSL optical refraction!
- */
+/** A published bitmap is immutable and carries the geometry it was sampled with. */
+internal data class PlayerBackdropFrame(val image: ImageBitmap, val bounds: Rect)
+
 @Stable
 class PlayerBackdropState {
-    var surfaceBounds by mutableStateOf(Rect.Zero)
-    var image by mutableStateOf<ImageBitmap?>(null)
-    var tick by mutableIntStateOf(0)
+    internal var frame by mutableStateOf<PlayerBackdropFrame?>(null)
     var drawDanmaku: ((canvas: android.graphics.Canvas, surfaceLeft: Float, surfaceTop: Float, scaleX: Float, scaleY: Float) -> Unit)? = null
 }
 
@@ -1935,7 +1947,9 @@ internal fun PlayerLiveGlassBackdrop(
     touchPos: Offset = Offset.Zero,
     touchAlpha: Float = 0f,
     rippleProgress: Float = 0f,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    clipShape: Shape = CircleShape,
+    expansion: Float = 0f
 ) {
     val backdrop = LocalPlayerBackdrop.current
     val config = LocalGlassConfig.current
@@ -1943,35 +1957,38 @@ internal fun PlayerLiveGlassBackdrop(
     val density = LocalDensity.current
     var buttonRect by remember { mutableStateOf(Rect.Zero) }
     val blurPx = with(density) { config.blurDp.coerceIn(4f, 20f).dp.toPx() }
-    val overlayColor = if (highlighted) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-    } else {
-        val tintAlpha = (0.40f - config.transparency * 0.26f).coerceIn(0.14f, 0.38f)
-        Color(0xFF10141C).copy(alpha = tintAlpha)
+    val overlayColor = when {
+        highlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+        liquid -> lerp(
+            Color(0xFFDDE8F4).copy(alpha = 0.09f + (1f - config.transparency) * 0.16f),
+            Color(0xFF6B7686).copy(alpha = 0.34f),
+            expansion
+        )
+        expansion > 0f -> Color(0xFF10141C).copy(alpha = 0.67f)
+        else -> Color(0xFF10141C).copy(alpha = (0.40f - config.transparency * 0.26f).coerceIn(0.14f, 0.38f))
     }
-    val topFallback = if (highlighted) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.68f)
-    } else {
-        Color(0xFF282E3A).copy(alpha = if (liquid) 0.56f else 0.70f)
+    val fallback = when {
+        highlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.60f)
+        liquid -> lerp(Color(0xFF98A9C1).copy(alpha = 0.32f), Color(0xFF536477).copy(alpha = 0.66f), expansion)
+        else -> Color(0xFF161B25).copy(alpha = 0.72f)
     }
-    val bottomFallback = if (highlighted) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.46f)
-    } else {
-        Color(0xFF0E1117).copy(alpha = if (liquid) 0.48f else 0.62f)
-    }
-    val hasFrame = backdrop?.image != null && backdrop.surfaceBounds.width > 1f && backdrop.surfaceBounds.height > 1f
-
+    val hasFrame by remember(backdrop) { derivedStateOf { backdrop?.frame != null } }
+    val sampleOpacity = animateFloatAsState(if (hasFrame) 1f else 0f, tween(135), label = "video glass source")
     Box(
         modifier
             .onGloballyPositioned { coords ->
-                if (coords.isAttached) buttonRect = coords.boundsInWindow()
+                if (coords.isAttached) {
+                    buttonRect = Rect(coords.localToWindow(Offset.Zero), coords.localToWindow(
+                        Offset(coords.size.width.toFloat(), coords.size.height.toFloat())
+                    ))
+                }
             }
             .then(
-                if (hasFrame && liquid) {
+                if (liquid) {
                     Modifier.liquidOpticalRefraction(
                         cornerRadius = cornerRadius,
                         config = config,
-                        clipShape = CircleShape,
+                        clipShape = clipShape,
                         touchPos = touchPos,
                         touchAlpha = touchAlpha,
                         rippleProgress = rippleProgress,
@@ -1979,42 +1996,31 @@ internal fun PlayerLiveGlassBackdrop(
                         maxDisplacement = maxDisplacement
                     )
                 } else {
-                    Modifier.clip(CircleShape)
+                    Modifier.clip(clipShape)
                 }
             )
             .then(if (hasFrame) Modifier.gpuBlur { blurPx } else Modifier)
             .drawBehind {
-                val img = backdrop?.image
-                val surf = backdrop?.surfaceBounds ?: Rect.Zero
-                // Subscribe to live frame ticks strictly in draw phase (zero recomposition!)
-                val frameTick = backdrop?.tick ?: 0
-                if (img != null && frameTick >= 0 && surf.width > 1f && surf.height > 1f && buttonRect.width > 1f && buttonRect.height > 1f) {
-                    drawRect(Color.Black)
-                    val interLeft = maxOf(buttonRect.left, surf.left)
-                    val interTop = maxOf(buttonRect.top, surf.top)
-                    val interRight = minOf(buttonRect.right, surf.right)
-                    val interBottom = minOf(buttonRect.bottom, surf.bottom)
-                    if (interRight > interLeft && interBottom > interTop) {
-                        val srcX = ((interLeft - surf.left) / surf.width * img.width).roundToInt().coerceIn(0, img.width - 1)
-                        val srcY = ((interTop - surf.top) / surf.height * img.height).roundToInt().coerceIn(0, img.height - 1)
-                        val srcW = (((interRight - interLeft) / surf.width) * img.width).roundToInt().coerceIn(1, img.width - srcX)
-                        val srcH = (((interBottom - interTop) / surf.height) * img.height).roundToInt().coerceIn(1, img.height - srcY)
-                        val dstX = (interLeft - buttonRect.left).roundToInt()
-                        val dstY = (interTop - buttonRect.top).roundToInt()
-                        val dstW = (interRight - interLeft).roundToInt().coerceAtLeast(1)
-                        val dstH = (interBottom - interTop).roundToInt().coerceAtLeast(1)
-                        drawImage(
-                            image = img,
-                            srcOffset = IntOffset(srcX, srcY),
-                            srcSize = IntSize(srcW, srcH),
-                            dstOffset = IntOffset(dstX, dstY),
-                            dstSize = IntSize(dstW, dstH),
-                            filterQuality = FilterQuality.Medium
-                        )
+                val frame = backdrop?.frame
+                val img = frame?.image
+                val surf = frame?.bounds ?: Rect.Zero
+                if (img != null && surf.width > 1f && surf.height > 1f && buttonRect.width > 1f && buttonRect.height > 1f) {
+                    val alpha = if (liquid) sampleOpacity.value else 1f
+                    drawRect(lerp(fallback, Color.Black, alpha))
+                    val localX = size.width / buttonRect.width
+                    val localY = size.height / buttonRect.height
+                    // Fractional coordinates avoid jumps when a control crosses source texels.
+                    clipRect {
+                        withTransform({
+                            translate((surf.left - buttonRect.left) * localX, (surf.top - buttonRect.top) * localY)
+                            scale(surf.width * localX / img.width, surf.height * localY / img.height, Offset.Zero)
+                        }) {
+                            drawImage(image = img, alpha = alpha, filterQuality = FilterQuality.Low)
+                        }
                     }
-                    drawRect(overlayColor)
+                    drawRect(overlayColor.copy(alpha = overlayColor.alpha * alpha))
                 } else {
-                    drawRect(Brush.verticalGradient(listOf(topFallback, bottomFallback)))
+                    drawRect(fallback)
                 }
             }
     )
@@ -2118,6 +2124,127 @@ fun PlayerLiquidPill(
                 horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
                 content = content
             )
+        }
+    }
+}
+
+/** Expands the original control in place. In the player the trigger stays below the options. */
+@Composable
+internal fun ExpandableGlassSelector(
+    label: String,
+    options: List<Quality>,
+    selected: Int,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    inPlayer: Boolean = false
+) {
+    val liquid = isLiquidStyle()
+    val morph by animateFloatAsState(
+        if (expanded) 1f else 0f,
+        spring(dampingRatio = 0.90f, stiffness = 250f, visibilityThreshold = 0.001f),
+        label = "quality glass morph"
+    )
+    val progress = if (liquid) morph.coerceIn(0f, 1f) else if (expanded) 1f else 0f
+    val corner = 16.dp + if (liquid) 6.dp * progress else 0.dp
+    val shape = RoundedCornerShape(corner)
+    val ink = if (inPlayer) Color.White else MaterialTheme.colorScheme.onSurface
+    val haptic = LocalHapticFeedback.current
+    val press = rememberLiquidTouchState()
+    val pressure by animateFloatAsState(if (press.pressed) 1f else 0f, label = "selector press")
+    var optionHeightPx by remember { mutableIntStateOf(0) }
+    val showOptions = expanded || (liquid && progress > 0.001f)
+    val sizeAnimation = if (liquid) Modifier else Modifier.animateContentSize(
+        animationSpec = spring(dampingRatio = 1f, stiffness = 620f),
+        alignment = if (inPlayer) Alignment.BottomEnd else Alignment.TopStart
+    )
+    Box(
+        modifier
+            .testTag(if (inPlayer) "player_quality_selector" else "preferred_quality_selector")
+            .then(sizeAnimation)
+            .clip(shape)
+    ) {
+        if (inPlayer) {
+            PlayerLiveGlassBackdrop(
+                cornerRadius = corner,
+                bezelWidth = 13.dp + (if (liquid) 5.dp * progress else 0.dp),
+                maxDisplacement = 18.dp + (if (liquid) 8.dp * progress else 0.dp),
+                highlighted = false,
+                touchPos = press.position + Offset(0f, if (showOptions) optionHeightPx.toFloat() else 0f),
+                touchAlpha = pressure,
+                rippleProgress = press.rippleProgress,
+                modifier = Modifier.matchParentSize(),
+                clipShape = shape,
+                expansion = progress
+            )
+        } else {
+            Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.surfaceContainerHigh))
+        }
+        Column(if (!inPlayer) Modifier.fillMaxWidth() else Modifier.width(92.dp + 92.dp * progress)) {
+            val header: @Composable () -> Unit = {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .height(if (inPlayer) 32.dp else 46.dp)
+                        .liquidTouchDeform(press)
+                        .clickable(role = Role.Button) { onExpandedChange(!expanded) }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(label, Modifier.weight(1f), color = ink, fontSize = if (inPlayer) 11.sp else 14.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val rotation by animateFloatAsState(if (expanded) 180f else 0f, label = "selector arrow")
+                    Icon(Icons.Rounded.ExpandMore, if (expanded) "收起选项" else "展开选项",
+                        Modifier.size(15.dp).graphicsLayer { rotationZ = if (liquid) progress * 180f else rotation }, tint = ink)
+                }
+            }
+            if (!inPlayer) header()
+            if (showOptions) {
+                val reveal = if (liquid) {
+                    Modifier.onSizeChanged { optionHeightPx = it.height }
+                        .clipToBounds()
+                        .layout { measurable, constraints ->
+                            // Lay out the whole list once, then reveal it from the trigger.
+                            val body = measurable.measure(constraints)
+                            val visibleHeight = (body.height * progress).roundToInt()
+                            layout(body.width, visibleHeight) {
+                                body.placeRelative(0, if (inPlayer) visibleHeight - body.height else 0)
+                            }
+                        }
+                        .graphicsLayer { alpha = ((progress - 0.16f) / 0.84f).coerceIn(0f, 1f) }
+                } else Modifier
+                Box(reveal.then(if (expanded) Modifier else Modifier.clearAndSetSemantics {})) {
+                    if (options.isEmpty()) {
+                        Text("正在加载清晰度", Modifier.padding(12.dp), color = ink, fontSize = 12.sp)
+                    } else {
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = if (inPlayer) 132.dp else 220.dp)) {
+                            items(options, key = { it.id }) { option ->
+                                val checked = selected == option.id
+                                Row(
+                                    Modifier.fillMaxWidth().height(if (inPlayer) 33.dp else 44.dp)
+                                        .background(if (checked) ink.copy(alpha = 0.1f) else Color.Transparent)
+                                        .semantics { this.selected = checked }
+                                        .clickable(enabled = expanded && option.available, role = Role.RadioButton) {
+                                            if (!checked) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSelect(option.id)
+                                            }
+                                            onExpandedChange(false)
+                                        }
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(option.label, Modifier.weight(1f), color = ink.copy(alpha = if (option.available) 1f else 0.45f),
+                                        fontSize = if (inPlayer) 12.sp else 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (checked) Icon(Icons.Rounded.Check, null, Modifier.size(15.dp), tint = ink)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (inPlayer) header()
         }
     }
 }
