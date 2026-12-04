@@ -43,12 +43,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -82,24 +94,31 @@ class MainActivity : PlaybackActivity() {
         setContent {
             val model = mainModel
             val style = parseUiStyle(model.uiStyle)
+            val accent = AppleAccent.parse(model.accentColor)
             val glass = GlassConfig(model.glassTransparency, model.glassBlur, model.glassRefraction)
             val backdropBlur = remember { BackdropBlurState() }
-            BiliTheme(model.theme, style) {
+            BiliTheme(model.theme, style, accent) {
                 CompositionLocalProvider(
                     LocalInterfaceHdr provides model.interfaceHdr,
                     LocalUiStyle provides style,
                     LocalGlassConfig provides glass,
-                    LocalBackdropBlur provides backdropBlur
+                    LocalTopEdgeBlur provides model.topEdgeBlur,
+                    LocalBackdropBlur provides backdropBlur,
+                    LocalEdgeHighlightConfig provides EdgeHighlightConfig(model.uiEdgeHighlight, model.glassRimHighlight)
                 ) { BiliApp(model) }
             }
         }
     }
 }
 
-@Composable fun BiliTheme(mode: String, uiStyle: UiStyle = UiStyle.Classic, content: @Composable () -> Unit) {
+@Composable fun BiliTheme(mode: String, uiStyle: UiStyle = UiStyle.Liquid, accent: AppleAccent = AppleAccent.Blue, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val themeActivity = LocalActivity.current
-    val dark = mode == "system" && isSystemInDarkTheme()
+    val dark = when (mode) {
+        "dark" -> true
+        "white" -> false
+        else -> isSystemInDarkTheme()
+    }
     SideEffect {
         themeActivity?.let { activity ->
             androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
@@ -108,7 +127,9 @@ class MainActivity : PlaybackActivity() {
             }
         }
     }
+    val appleTokens = remember(dark, accent) { appleColors(dark, accent) }
     val colors = when {
+        uiStyle == UiStyle.Refined -> appleColorScheme(dark, accent)
         mode == "white" -> lightColorScheme(primary = Color(0xFF426887), onPrimary = Color.White,
             primaryContainer = Color(0xFFE9EFF5), onPrimaryContainer = Color(0xFF20394F),
             secondary = Color(0xFF526575), onSecondaryContainer = Color(0xFF20394F),
@@ -125,7 +146,15 @@ class MainActivity : PlaybackActivity() {
         dark -> darkColorScheme(primary = Color(0xFFA1C9F2), background = Color(0xFF101418), surface = Color(0xFF101418))
         else -> lightColorScheme(primary = Color(0xFF426887), background = Color(0xFFF8FAFC), surface = Color(0xFFF8FAFC))
     }
-    MaterialTheme(colorScheme = colors, shapes = Shapes(medium = RoundedCornerShape(18.dp), large = RoundedCornerShape(24.dp)), content = content)
+    val refined = uiStyle == UiStyle.Refined
+    CompositionLocalProvider(LocalAppleColors provides appleTokens) {
+        MaterialTheme(
+            colorScheme = colors,
+            typography = if (refined) appleTypography else Typography(),
+            shapes = if (refined) appleShapes else Shapes(medium = RoundedCornerShape(18.dp), large = RoundedCornerShape(24.dp)),
+            content = content
+        )
+    }
 }
 
 enum class Destination(val label: String, val icon: ImageVector) {
@@ -173,7 +202,20 @@ enum class Destination(val label: String, val icon: ImageVector) {
     val playerVisible = (selected != null || selectedLive != null) && !loginOpen && webUrl == null && (selectedAuthor == null || authorBehindVideo)
     SideEffect { activity?.videoPageVisible(playerVisible) }
     val predictedPlayerBounds = remember { arrayOf<Rect?>(null) }
-    val openVideo: (Video) -> Unit = { engine.clearQueue(); engine.restoreFromMini(); selectedLive = null; coverTransition.start(it, predictedPlayerBounds[0]); videoStack.open(it); model.record(it) }
+    val currentAccount by rememberUpdatedState(model.account)
+    val openVideo: (Video) -> Unit = remember(engine, coverTransition, videoStack, model) {
+        {
+            engine.clearQueue()
+            engine.restoreFromMini()
+            selectedLive = null
+            coverTransition.start(it, predictedPlayerBounds[0])
+            videoStack.open(it)
+            model.record(it)
+        }
+    }
+    val watchLaterAction: (Video) -> Unit = remember(model) {
+        { video -> if (currentAccount == null) loginOpen = true else model.watchLater.add(video) }
+    }
     val openRelated: (Video) -> Unit = { if (videoStack.current?.video?.id != it.id) { engine.clearQueue(); coverTransition.start(it, predictedPlayerBounds[0]); videoStack.push(it); model.record(it) } }
     LaunchedEffect(engine.queue.current?.id) {
         engine.queue.current?.let { video ->
@@ -206,12 +248,12 @@ enum class Destination(val label: String, val icon: ImageVector) {
     val openDynamic: (String) -> Unit = { id -> if (dynamicRoutes.lastOrNull() != id) dynamicRoutes = (dynamicRoutes + id).takeLast(16) }
     val openWeb: (String) -> Unit = { url ->
         val room = Regex("https://live\\.bilibili\\.com/(\\d+)(?:[/?#].*)?").matchEntire(url)?.groupValues?.get(1)?.toLongOrNull()
-        if (room != null) openLive(room) else webUrl = url
+        if (room != null) openLive(room) else { model.syncWebCookies(); webUrl = url }
     }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) model.refreshAccount()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) model.refreshAccount(importWeb = false)
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -226,12 +268,22 @@ enum class Destination(val label: String, val icon: ImageVector) {
     }
     val closeWeb = { webUrl = null; webLogin = false; model.refreshAccount(); Unit }
     val backdropBlur = LocalBackdropBlur.current
-    RegisterBackdropBlur((settings || glassSettingsOpen) && !engine.pipPresentation)
+    val contextMenu = remember { AppleContextMenuController() }
+    val rootHaze = remember { HazeState() }
+    val useContextMenuHaze by produceState(false, contextMenu.visible) {
+        if (!contextMenu.visible) kotlinx.coroutines.delay(180)
+        value = contextMenu.visible
+    }
+    BackHandler(contextMenu.visible) { contextMenu.dismiss() }
+    RegisterBackdropBlur(glassSettingsOpen && !engine.pipPresentation)
     CompositionLocalProvider(LocalCoverTransition provides coverTransition, LocalAuthorAvatars provides model.authorAvatars,
-        LocalWatchLaterAction provides { video -> if (model.account == null) loginOpen = true else model.watchLater.add(video) }) {
+        LocalAppleContextMenu provides contextMenu,
+        LocalWatchLaterAction provides watchLaterAction) {
+    Box(Modifier.fillMaxSize()) {
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
+            .then(if (useContextMenuHaze) Modifier.hazeSource(rootHaze) else Modifier)
             .background(MaterialTheme.colorScheme.background)
             .backdropDepthBlur((backdropBlur?.blurred == true) && !engine.pipPresentation)
             .semantics { testTagsAsResourceId = true }
@@ -247,12 +299,36 @@ enum class Destination(val label: String, val icon: ImageVector) {
             predictedPlayerBounds[0] = if (wide) {
                 Rect(0f, topBar, w * 0.62f, h)
             } else {
+                val playerTop = if (model.playerTopToolbarBelow) miniTopInset.toPx() else topBar
                 val ph = (w * 9f / 16f).coerceAtMost((h - topBar).coerceAtLeast(1f))
-                Rect(0f, topBar, w, topBar + ph)
+                Rect(0f, playerTop, w, playerTop + ph)
             }
         }
     }
     val showHomeVeil = coverTransition.flight != null || engine.miniDragProgress > 0.001f || returningHome
+    var playerBackRevealing by remember { mutableStateOf(false) }
+    LaunchedEffect(selected?.id, selectedLive) {
+        if (selected == null && selectedLive == null) playerBackRevealing = false
+    }
+    // Skip drawing HomeShell (and its 4 Haze effects + full-screen hazeSource) while an opaque
+    // full-screen VideoScreen / LiveScreen completely covers it — immediately revealing HomeShell
+    // on frame 0 of predictive back gestures, mini-drag, or return transitions!
+    val homeOccludedByPlayer = (selected != null || selectedLive != null) &&
+        !minimized && !showHomeVeil && !playerBackRevealing && !engine.pipPresentation &&
+        library == null && dynamicRoutes.isEmpty() && selectedAuthor == null &&
+        webUrl == null && !loginOpen && !settings && !glassSettingsOpen
+    Box(
+        Modifier
+            .fillMaxSize()
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) {
+                    if (!homeOccludedByPlayer) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
+            }
+    ) {
     PredictiveBackSurface(enabled = (selected == null || minimized) && selectedLive == null && dynamicRoutes.isEmpty() && webUrl == null && library == null && !loginOpen && !settings && (searchOpen || tab != 1), resetKey = tab to searchOpen, retainedDestination = true, onBack = {
         if (searchOpen) { searchOpen = false; input = ""; model.search("") } else tab = 1
     }) {
@@ -266,11 +342,12 @@ enum class Destination(val label: String, val icon: ImageVector) {
                 when {
                     engine.miniDragProgress > 0.001f -> (1f - engine.miniDragProgress).coerceIn(0f, 1f)
                     returningHome -> (1f - homeExit.value).coerceIn(0f, 1f)
-                    coverTransition.flight != null -> coverTransition.progress.coerceIn(0f, 1f)
+                    coverTransition.flight != null -> (coverTransition.progress * 2.4f).coerceIn(0f, 1f)
                     else -> 0f
                 }
             }
         )
+    }
     }
     AnimatedOverlayRoute(library) { currentLibrary ->
         PredictiveBackSurface(enabled = library != null, onBack = { library = null }) {
@@ -352,8 +429,9 @@ enum class Destination(val label: String, val icon: ImageVector) {
         val plainEnter = remember { active && !entering && !minimized && route.key !in previousKeys }
         val sceneOpacity = remember { Animatable(if (entering || plainEnter) 0f else 1f) }
         val sceneOffset = remember { Animatable(if (plainEnter) 1f else 0f) }
+        val enterBlurPx = with(density) { 16.dp.toPx() }
         LaunchedEffect(Unit) {
-            if (entering) sceneOpacity.animateTo(1f, tween(220))
+            if (entering) sceneOpacity.animateTo(1f, tween(280, easing = FastOutSlowInEasing))
             else if (plainEnter) {
                 launch { sceneOpacity.animateTo(1f, tween(220, easing = FastOutSlowInEasing)) }
                 launch { sceneOffset.animateTo(0f, tween(260, easing = FastOutSlowInEasing)) }
@@ -372,11 +450,21 @@ enum class Destination(val label: String, val icon: ImageVector) {
         }.graphicsLayer {
             // Reveal the feed during a downward handoff, including nested videos.
             // Retain the previous route without leaving its detail page behind the mini player.
-            alpha = if (!active && (returningHome || minimized || engine.miniDragProgress > 0f)) 0f else sceneOpacity.value * (if (active) 1f - homeExit.value else 1f)
+            val op = sceneOpacity.value
+            alpha = if (!active && (returningHome || minimized || engine.miniDragProgress > 0f)) 0f else op * (if (active) 1f - homeExit.value else 1f)
+            if (active && entering && op < 0.999f) {
+                val s = 0.975f + 0.025f * op
+                scaleX = s
+                scaleY = s
+            }
             if (active) translationX = size.width * (.18f * homeExit.value + .12f * sceneOffset.value)
         }) {
-        PredictiveBackSurface(enabled = active && !minimized && !model.playback.fullScreen && !model.playback.pipPresentation && !loginOpen && webUrl == null && (selectedAuthor == null || authorBehindVideo), onBack = backVideo,
-            color = if (floating || engine.miniDragProgress > 0f) Color.Transparent else MaterialTheme.colorScheme.background) {
+        PredictiveBackSurface(
+            enabled = active && !minimized && !model.playback.fullScreen && !model.playback.pipPresentation && !loginOpen && webUrl == null && (selectedAuthor == null || authorBehindVideo),
+            onBack = backVideo,
+            color = if (floating || engine.miniDragProgress > 0f) Color.Transparent else MaterialTheme.colorScheme.background,
+            onRevealUnderneath = { if (active) playerBackRevealing = it }
+        ) {
             VideoScreen(route.video, model, onBack = backVideo, onLogin = { loginOpen = true }, onAuthor = { authorBehindVideo = false; selectedAuthor = it }, onRelated = openRelated, onHome = animatedVideoHome, active = active, routeKey = route.key)
         }
         }
@@ -384,7 +472,11 @@ enum class Destination(val label: String, val icon: ImageVector) {
     }
     }
     AnimatedOverlayRoute(selectedLive) { roomId ->
-        PredictiveBackSurface(enabled = selectedLive != null && !model.playback.fullScreen && !model.playback.pipPresentation, onBack = { selectedLive = null }) {
+        PredictiveBackSurface(
+            enabled = selectedLive != null && !model.playback.fullScreen && !model.playback.pipPresentation,
+            onBack = { selectedLive = null },
+            onRevealUnderneath = { playerBackRevealing = it }
+        ) {
             LiveScreen(roomId, model, onBack = { selectedLive = null })
         }
     }
@@ -403,126 +495,23 @@ enum class Destination(val label: String, val icon: ImageVector) {
             }
         }
     }
+    AnimatedOverlayRoute(if (settings && !engine.pipPresentation) Unit else null, modifier = Modifier.fillMaxSize().zIndex(2f)) {
+        PredictiveBackSurface(enabled = settings && !glassSettingsOpen, onBack = { settings = false }) {
+            AppleSettingsScreen(
+                model = model,
+                onOpenGlassSettings = { glassSettingsOpen = true },
+                onBack = { settings = false }
+            )
+        }
+    }
     Box(Modifier.fillMaxSize().zIndex(3f)) { CoverFlightOverlay(coverTransition) }
     }
+    AppleContextMenuOverlay(
+        controller = contextMenu,
+        haze = rootHaze,
+        modifier = Modifier.fillMaxSize().zIndex(10f)
+    )
     }
-    if (settings && !engine.pipPresentation) ModalBottomSheet(
-        onDismissRequest = { settings = false },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = liquidSheetContainerColor(),
-        scrimColor = liquidSheetScrimColor(),
-        dragHandle = null
-    ) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 700.dp)) {
-        OolongSheetHeader(title = "外观与播放设置", onClose = { settings = false })
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp)
-                .padding(top = 16.dp, bottom = 36.dp)
-                .semantics { testTagsAsResourceId = true }
-        ) {
-            Text("玻璃与材质", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
-            Spacer(Modifier.height(10.dp))
-            LiquidSegmentedControl(
-                options = listOf("液态玻璃 · Oolong", "经典磨砂"),
-                selectedIndex = if (model.uiStyle == "classic") 1 else 0,
-                onSelect = { model.updateUiStyle(if (it == 0) "liquid" else "classic") },
-                modifier = Modifier.fillMaxWidth().testTag("ui_style_switcher"),
-                height = 42.dp
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                if (model.uiStyle == "classic") "经典均匀毛玻璃材质与 Material 3 色板" else "参考 Oolong 光学边缘折射液态玻璃，无高光描边，支持安卓动态取色",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            AnimatedVisibility(visible = model.uiStyle != "classic") {
-                Surface(
-                    onClick = { glassSettingsOpen = true },
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = liquidCardBorder(),
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp).testTag("open_glass_settings")
-                ) {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        InterfaceIcon(Icons.Rounded.BlurOn, null, tint = MaterialTheme.colorScheme.primary)
-                        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                            Text("液态玻璃通透度与折射设置", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "通透度 ${(model.glassTransparency * 100).toInt()}%  ·  模糊 ${model.glassBlur.toInt()} dp  ·  折射 ${(model.glassRefraction * 100).toInt()}%",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        InterfaceIcon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-            Spacer(Modifier.height(20.dp))
-            Text("明暗配色", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
-            Spacer(Modifier.height(10.dp))
-            listOf("system" to "跟随系统 · 原生取色", "white" to "纯白 · 清爽明亮").forEach { (key, title) ->
-                val selectedTheme = model.theme == key
-                val containerColor by animateColorAsState(if (selectedTheme) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow, tween(200), label = "theme option")
-                Surface(onClick = { model.updateTheme(key) }, shape = RoundedCornerShape(20.dp), color = containerColor,
-                    border = if (isLiquidStyle()) liquidCardBorder() else null,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        InterfaceIcon(if (key == "system") Icons.Rounded.Palette else Icons.Rounded.LightMode, null)
-                        Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
-                            Text(title, fontWeight = FontWeight.SemiBold)
-                            Text(if (key == "system") "Android 12+ 使用壁纸配色，明暗随系统" else "始终使用白色背景与柔和蓝灰色", style = MaterialTheme.typography.bodySmall)
-                        }
-                        RadioButton(selected = model.theme == key, onClick = null)
-                    }
-                }
-            }
-            Spacer(Modifier.height(20.dp))
-            Text("播放设置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            DanmakuSettings(model)
-            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) { Text("小窗拖动"); Text("允许拖动应用内小窗，关闭后保留当前位置", style = MaterialTheme.typography.bodySmall) }
-                AdaptiveSwitch(model.miniDragging, model::updateMiniDragging, Modifier.testTag("mini_dragging"))
-            }
-            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("首页双排排列", Modifier.weight(1f)); AdaptiveSwitch(model.doubleColumn, model::updateDoubleColumn)
-            }
-            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text("界面 HDR 显示")
-                    Text("Android 14 及以上为标题、图标、导航与操作按钮添加 HDR 高光；视频 HDR 独立输出", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                AdaptiveSwitch(model.interfaceHdr, model::updateInterfaceHdr, Modifier.testTag("interface_hdr"))
-            }
-            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("左右滑动调整进度", Modifier.weight(1f)); AdaptiveSwitch(model.horizontalSeek, model::updateHorizontalSeek)
-            }
-            var qualityMenu by remember { mutableStateOf(false) }
-            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                OutlinedButton(onClick = { qualityMenu = true }, modifier = Modifier.fillMaxWidth()) { InterfaceLabel("首选清晰度：${qualityLabel(model.preferredQuality)}") }
-                DropdownMenu(expanded = qualityMenu, onDismissRequest = { qualityMenu = false }, modifier = Modifier.heightIn(max = 340.dp)) {
-                    preferredQualities.forEach { option -> DropdownMenuItem(text = { Text(option.label) }, onClick = { model.updatePreferredQuality(option.id); qualityMenu = false }) }
-                }
-            }
-            Text("新视频使用首选清晰度，实际画质取决于账号权限与视频片源", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text("画质变更提醒")
-                    Text("打开视频时，提示首选画质的自动调整", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                AdaptiveSwitch(model.qualityChangeNotice, model::updateQualityChangeNotice, Modifier.testTag("quality_change_notice"))
-            }
-            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("离开应用时小窗播放", Modifier.weight(1f)); AdaptiveSwitch(model.pipEnabled, model::updatePipEnabled)
-            }
-            Spacer(Modifier.height(16.dp))
-            Text("BiliFlow ${BuildConfig.VERSION_NAME} · 非官方客户端", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        }
     }
     if (glassSettingsOpen && !engine.pipPresentation) {
         GlassSettingsDialog(
@@ -551,42 +540,75 @@ enum class Destination(val label: String, val icon: ImageVector) {
 
 @Composable fun VideoFeed(model: MainViewModel, onVideo: (Video) -> Unit, onLogin: () -> Unit, listState: LazyStaggeredGridState, topPadding: Dp) {
     val state = model.feed
-    val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-    val columns = feedColumns(width, model.doubleColumn)
-    val compact = columns > 1
+    val liquid = isLiquidStyle()
     val context = LocalContext.current
-    val snack = remember { SnackbarHostState() }
-    LaunchedEffect(model.feedMessage) { model.feedMessage?.let { snack.showSnackbar(it); model.clearFeedMessage() } }
-    LaunchedEffect(listState, model.doubleColumn) {
-        snapshotFlow { listState.firstVisibleItemIndex to model.feed.videos.size }
-            .distinctUntilChanged()
-            .collect {
-                val ids = listState.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.takeIf { k -> k.startsWith("BV") } }
-                if (ids.isNotEmpty()) model.markRecommendationsSeen(ids)
-            }
-    }
-    LaunchedEffect(listState) {
-        snapshotFlow {
-            val feed = model.feed
-            if (feed.loading || feed.error != null || !feed.more || feed.videos.isEmpty()) {
-                null
-            } else {
-                val first = listState.firstVisibleItemIndex
-                val total = feed.videos.size
-                feed.page.takeIf { total > 0 && first + 8 >= total }
-            }
-        }.distinctUntilChanged().collect { page ->
-            if (page != null) model.loadFeed(true)
+    val density = LocalDensity.current
+    val modeBlur = remember { Animatable(0f) }
+    val modeBlurPx = with(density) { 12.dp.toPx() }
+    var lastFeedMode by remember { mutableStateOf(model.popularMode to model.query) }
+    LaunchedEffect(model.popularMode, model.query) {
+        val currentMode = model.popularMode to model.query
+        if (currentMode != lastFeedMode) {
+            lastFeedMode = currentMode
+            modeBlur.snapTo(1f)
+            modeBlur.animateTo(0f, tween(280, easing = FastOutSlowInEasing))
         }
     }
-    Box(Modifier.fillMaxSize()) {
+    val snack = remember { SnackbarHostState() }
+    LaunchedEffect(model.feedMessage) { model.feedMessage?.let { snack.showSnackbar(it); model.clearFeedMessage() } }
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .then(if (modeBlur.value > 0.001f) Modifier.gpuBlur { modeBlur.value.coerceIn(0f, 1f) * modeBlurPx } else Modifier)
+    ) {
+    val columns = feedColumns(maxWidth.value.toInt(), model.doubleColumn)
+    val compact = columns > 1
+    LaunchedEffect(listState, model.doubleColumn, columns) {
+        snapshotFlow {
+            if (listState.isScrollInProgress) null
+            else listState.firstVisibleItemIndex to model.feed.videos.size
+        }
+            .distinctUntilChanged()
+            .collect { settled ->
+                if (settled != null) {
+                    val info = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { listState.layoutInfo }
+                    val ids = info.visibleItemsInfo.mapNotNull { (it.key as? String)?.takeIf { k -> k.startsWith("BV") } }
+                    if (ids.isNotEmpty()) model.markRecommendationsSeen(ids)
+                }
+            }
+    }
+    LaunchedEffect(listState, columns) {
+        snapshotFlow {
+            val feed = model.feed
+            val firstIdx = listState.firstVisibleItemIndex
+            val canForward = listState.canScrollForward
+            val scrolling = listState.isScrollInProgress
+            @Suppress("UNUSED_EXPRESSION")
+            firstIdx + if (scrolling) 1 else 0
+            val info = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { listState.layoutInfo }
+            val lastVisible = info.visibleItemsInfo.maxOfOrNull { it.index } ?: -1
+            val shouldLoad = shouldLoadNextFeedPage(
+                loading = feed.loading,
+                hasError = feed.error != null,
+                hasMore = feed.more,
+                videoCount = feed.videos.size,
+                totalItemsCount = info.totalItemsCount,
+                lastVisibleItemIndex = lastVisible,
+                canScrollForward = canForward,
+                columns = columns
+            )
+            if (shouldLoad) Triple(feed.page, feed.videos.size, info.totalItemsCount) else null
+        }.distinctUntilChanged().collect { trigger ->
+            if (trigger != null) model.loadFeed(true)
+        }
+    }
     val refreshState = rememberPullToRefreshState()
     var pullRefreshing by remember { mutableStateOf(false) }
     LaunchedEffect(state.loading) { if (!state.loading) pullRefreshing = false }
     val refreshing = pullRefreshing && state.loading
     PullToRefreshBox(
         isRefreshing = refreshing,
-        onRefresh = { pullRefreshing = true; model.loadFeed(false) },
+        onRefresh = { pullRefreshing = true; model.loadFeed(false, forceRefresh = true) },
         state = refreshState,
         indicator = {
             PullToRefreshDefaults.Indicator(
@@ -597,9 +619,17 @@ enum class Destination(val label: String, val icon: ImageVector) {
         },
         modifier = Modifier.fillMaxSize()
     ) {
-    LazyVerticalStaggeredGrid(columns = StaggeredGridCells.Fixed(columns), state = listState, modifier = Modifier.blurPulse(Triple(model.popularMode, model.query, model.account?.id), maxBlur = 7.dp, durationMs = 250).testTag("video_feed_page_${state.page}_count_${state.videos.size}"), contentPadding = PaddingValues(start = if (compact) 12.dp else 0.dp, end = if (compact) 12.dp else 0.dp, top = topPadding + 6.dp, bottom = 112.dp), verticalItemSpacing = if (compact) 12.dp else 0.dp, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val sideInset = if (!compact) 0.dp else if (liquid) 14.dp else 12.dp
+    LazyVerticalStaggeredGrid(
+        columns = StaggeredGridCells.Fixed(columns),
+        state = listState,
+        modifier = Modifier.fillMaxSize().testTag("video_feed_page_${state.page}_count_${state.videos.size}"),
+        contentPadding = PaddingValues(start = sideInset, end = sideInset, top = topPadding + 6.dp, bottom = 112.dp),
+        verticalItemSpacing = if (compact) 12.dp else 0.dp,
+        horizontalArrangement = Arrangement.spacedBy(if (liquid) 12.dp else 10.dp)
+    ) {
         if (!model.appAuthorized) item(span = StaggeredGridItemSpan.FullLine) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 4.dp else 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = if (compact) 4.dp else if (liquid) 14.dp else 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Surface(
                     onClick = onLogin,
                     shape = CircleShape,
@@ -623,13 +653,13 @@ enum class Destination(val label: String, val icon: ImageVector) {
         }
         if (state.loading) item(span = StaggeredGridItemSpan.FullLine) { LoadingCards(state.videos.isEmpty(), compact = compact) }
         if (state.error != null) item(span = StaggeredGridItemSpan.FullLine) {
-            ErrorCard(state.error, { model.loadFeed(next = state.videos.isNotEmpty()) }) {
+            ErrorCard(state.error, { model.retryFeed() }) {
                 openExternal(context, if (model.query.isBlank()) "https://www.bilibili.com" else "https://search.bilibili.com/all?keyword=${Uri.encode(model.query)}")
             }
         }
-        if (!state.loading && state.error == null) item(span = StaggeredGridItemSpan.FullLine) {
+        if (!state.loading && state.error == null && (state.videos.isEmpty() || !state.more)) item(span = StaggeredGridItemSpan.FullLine) {
             if (state.videos.isEmpty()) EmptyState(Icons.Rounded.SearchOff, "还没有找到相关视频", "换一个关键词再试试看")
-            else if (!state.more) Text("已经看到这里的全部内容", Modifier.fillMaxWidth().padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            else Text("已经看到这里的全部内容", Modifier.fillMaxWidth().padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
     }
     }
@@ -642,41 +672,288 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
 
 @Composable fun Cover(url: String, title: String, modifier: Modifier = Modifier, crossfade: Boolean = true) {
     val context = LocalContext.current
-    val request = remember(context, url, crossfade) {
+    val thumbUrl = remember(url) { biliThumbUrl(url, 672, 378) }
+    val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val placeholderPainter = remember(placeholderColor) { androidx.compose.ui.graphics.painter.ColorPainter(placeholderColor) }
+    val request = remember(context, thumbUrl, crossfade) {
         ImageRequest.Builder(context)
-            .data(url)
+            .data(thumbUrl)
             .addHeader("Referer", "https://www.bilibili.com/")
+            .size(672, 378)
             .precision(coil.size.Precision.INEXACT)
             .allowRgb565(true)
-            .crossfade(if (crossfade) 140 else 0)
+            .crossfade(if (crossfade) 110 else 0)
             .build()
     }
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-        AsyncImage(
-            model = request,
-            contentDescription = title,
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop
-        )
-    }
+    AsyncImage(
+        model = request,
+        contentDescription = title,
+        placeholder = placeholderPainter,
+        error = placeholderPainter,
+        fallback = placeholderPainter,
+        modifier = modifier,
+        contentScale = ContentScale.Crop
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable fun VideoCard(video: Video, onClick: () -> Unit, compact: Boolean = false, onDislike: (() -> Unit)? = null, modifier: Modifier = Modifier) {
+    val liquid = isLiquidStyle()
+    val refined = LocalUiStyle.current == UiStyle.Refined
+    val liquidRadius = when {
+        refined -> if (compact) 14.dp else 18.dp
+        compact -> 18.dp
+        else -> 22.dp
+    }
     val watchLater = LocalWatchLaterAction.current
     val transition = LocalCoverTransition.current
+    val contextMenu = LocalAppleContextMenu.current
     val anchor = remember(video.id) { CoverAnchor() }
     val coverCoordinates = remember(video.id) { arrayOfNulls<LayoutCoordinates>(1) }
+    val cardCoordinates = remember(video.id) { arrayOfNulls<LayoutCoordinates>(1) }
+    val moreButtonCoordinates = remember(video.id) { arrayOfNulls<LayoutCoordinates>(1) }
     var menu by remember(video.id) { mutableStateOf(false) }
+    // Zero-LaunchedEffect lazy press & flash animatables: scroll-in mounts 0 coroutines per card!
+    val pressScaleAnim = remember(video.id) { Animatable(1f) }
+    val touchFlashAnim = remember(video.id) { Animatable(0f) }
+    val lastTouchPoint = remember(video.id) { arrayOf(Offset.Unspecified) }
+    val cardGestureScope = rememberCoroutineScope()
+    val darkCard = LocalAppleColors.current.isDark
     val interactionSource = remember { MutableInteractionSource() }
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    val triggerPressDown: (Offset) -> Unit = { pos ->
+        lastTouchPoint[0] = pos
+        cardGestureScope.launch {
+            pressScaleAnim.animateTo(0.972f, AppleMotion.snappy())
+        }
+        cardGestureScope.launch {
+            touchFlashAnim.snapTo(0f)
+            touchFlashAnim.animateTo(1f, tween(75, easing = FastOutSlowInEasing))
+            touchFlashAnim.animateTo(0f, tween(210, easing = FastOutSlowInEasing))
+        }
+    }
+    val triggerPressRelease: () -> Unit = {
+        if (pressScaleAnim.targetValue != 1f) {
+            cardGestureScope.launch { pressScaleAnim.animateTo(1f, AppleMotion.snappy()) }
+        }
+    }
     val triggerOpen: () -> Unit = {
         anchor.bounds = coverCoordinates[0]?.takeIf { it.isAttached }?.boundsInRoot()
-        transition?.capture(video, anchor.bounds, topCornerDp = 16f, bottomCornerDp = if (compact) 0f else 16f)
+        transition?.capture(
+            video, anchor.bounds,
+            topCornerDp = if (liquid) liquidRadius.value else 16f,
+            bottomCornerDp = if (refined) liquidRadius.value else if (liquid || compact) 0f else 16f
+        )
         onClick()
     }
+    val menuItems = remember(video.id, watchLater, onDislike) {
+        buildList {
+            watchLater?.let { add ->
+                add(AppleContextMenuItem("稍后再看", Icons.Rounded.WatchLater) { add(video) })
+            }
+            onDislike?.let { dismiss ->
+                add(AppleContextMenuItem("不感兴趣", Icons.Rounded.NotInterested, destructive = true) { dismiss() })
+            }
+        }
+    }
+    val useAppleMenu = liquid && contextMenu != null && menuItems.isNotEmpty()
     val hideForFlight = transition?.flight?.let { it.video.id == video.id && it.from == anchor.bounds } == true
     val badgeBg = Color.Black.copy(alpha = .56f)
+    if (liquid) {
+        val cardShape = remember(liquidRadius) { RoundedCornerShape(liquidRadius) }
+        Column(
+            modifier.fillMaxWidth()
+                .then(if (compact) Modifier else Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+                // onPlaced fires only on layout size/parent placement change, NEVER on every 120Hz scroll frame!
+                .onPlaced { cardCoordinates[0] = it }
+                .graphicsLayer {
+                    val s = pressScaleAnim.value
+                    scaleX = s
+                    scaleY = s
+                    if (!refined) {
+                        shape = cardShape
+                        clip = true
+                    }
+                }
+                .drawWithContent {
+                    drawContent()
+                    val fp = touchFlashAnim.value.coerceIn(0f, 1f)
+                    if (fp > 0.01f) {
+                        val rawCenter = lastTouchPoint[0]
+                        val glowCenter = if (rawCenter != Offset.Unspecified && rawCenter.x.isFinite() && rawCenter.y.isFinite()) {
+                            Offset(rawCenter.x.coerceIn(0f, size.width.coerceAtLeast(1f)), rawCenter.y.coerceIn(0f, size.height.coerceAtLeast(1f)))
+                        } else center
+                        val radius = (size.maxDimension * 0.56f).coerceAtLeast(52.dp.toPx())
+                        val coreAlpha = ((if (darkCard) 0.34f else 0.50f) * 1.05f * fp).coerceIn(0f, 0.64f)
+                        val midAlpha = ((if (darkCard) 0.13f else 0.20f) * 1.05f * fp).coerceIn(0f, 0.32f)
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color.White.copy(alpha = coreAlpha), Color.White.copy(alpha = midAlpha), Color.Transparent),
+                                center = glowCenter,
+                                radius = radius
+                            )
+                        )
+                    }
+                }
+                .testTag("liquid_video_card")
+                .then(
+                    if (refined) Modifier else Modifier
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .subtleWhiteEdge(cardShape)
+                )
+                .then(
+                    if (useAppleMenu) {
+                        Modifier.pointerInput(video.id, menuItems) {
+                            awaitEachGesture {
+                                // requireUnconsumed = true prevents tapping to stop an active fling from opening a video
+                                val down = awaitFirstDown(requireUnconsumed = true)
+                                val downPos = down.position
+                                val downRoot = cardCoordinates[0]?.takeIf { it.isAttached }?.localToRoot(downPos) ?: downPos
+                                val slop = viewConfiguration.touchSlop
+                                triggerPressDown(downPos)
+                                var cancelled = false
+                                var liftedEarly = false
+                                val longPressReached = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Main)
+                                        if (event.changes.size > 1) {
+                                            cancelled = true
+                                            break
+                                        }
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        val curRoot = cardCoordinates[0]?.takeIf { it.isAttached }?.localToRoot(change.position) ?: change.position
+                                        val movedTooFar = (curRoot - downRoot).getDistance() > slop ||
+                                            (change.position - downPos).getDistance() > slop
+                                        if (change.isConsumed || movedTooFar) {
+                                            cancelled = true
+                                            break
+                                        }
+                                        if (change.changedToUp()) {
+                                            liftedEarly = true
+                                            break
+                                        }
+                                    }
+                                    false
+                                } == null
+                                if (liftedEarly) {
+                                    triggerPressRelease()
+                                    if (!cancelled) triggerOpen()
+                                    return@awaitEachGesture
+                                }
+                                if (cancelled || !longPressReached) {
+                                    triggerPressRelease()
+                                    return@awaitEachGesture
+                                }
+                                val coords = cardCoordinates[0]?.takeIf { it.isAttached }
+                                val anchorRoot = coords?.localToRoot(downPos) ?: downPos
+                                AppleHaptics.heavy(view)
+                                contextMenu!!.show(anchorRoot, menuItems)
+                                var maxDragDist = 0f
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    change.consume()
+                                    val dist = (change.position - downPos).getDistance()
+                                    if (dist > maxDragDist) maxDragDist = dist
+                                    val liveCoords = cardCoordinates[0]?.takeIf { it.isAttached }
+                                    val pointerRoot = liveCoords?.localToRoot(change.position) ?: change.position
+                                    if (contextMenu.updateDragPointer(pointerRoot)) {
+                                        AppleHaptics.tick(view)
+                                    }
+                                    if (change.changedToUpIgnoreConsumed()) {
+                                        triggerPressRelease()
+                                        val invoked = contextMenu.finishDrag(didDragSignificantly = maxDragDist > slop * 2f)
+                                        if (invoked) AppleHaptics.impact(view)
+                                        break
+                                    }
+                                }
+                                triggerPressRelease()
+                            }
+                        }
+                    } else {
+                        Modifier.combinedClickable(
+                            interactionSource = interactionSource,
+                            indication = LocalIndication.current,
+                            onClick = triggerOpen,
+                            onLongClick = if (watchLater != null || onDislike != null) {
+                                {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    menu = true
+                                }
+                            } else null
+                        )
+                    }
+                )
+        ) {
+            Box(
+                (if (refined) Modifier.clip(RoundedCornerShape(liquidRadius)).subtleWhiteEdge(RoundedCornerShape(liquidRadius)) else Modifier)
+                    .then(if (hideForFlight) Modifier.graphicsLayer { alpha = 0f } else Modifier)
+            ) {
+                Cover(video.cover, video.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f).onPlaced { coverCoordinates[0] = it }, crossfade = false)
+                if (video.duration.isNotBlank()) {
+                    Text(
+                        video.duration,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                            .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(7.dp)).padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            val textInset = if (refined) 2.dp else 12.dp
+            Column(Modifier.padding(start = textInset, top = 9.dp, end = textInset, bottom = 6.dp)) {
+                Text(video.title, maxLines = if (compact) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
+                    style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 34.dp else 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (!compact && video.author.isNotBlank()) {
+                        Box(Modifier.size(26.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                            VideoAuthorAvatar(video, Modifier.fillMaxSize())
+                        }
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Column(Modifier.weight(1f).padding(end = 3.dp)) {
+                        if (video.author.isNotBlank()) {
+                            Text(video.author, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        Text(remember(video.views) { "${count(video.views)} 次观看" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (watchLater != null || onDislike != null) {
+                        Box(Modifier.onPlaced { moreButtonCoordinates[0] = it }) {
+                            if (!compact) {
+                                IconButton(onClick = {
+                                    if (useAppleMenu) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val rect = moreButtonCoordinates[0]?.takeIf { it.isAttached }?.boundsInRoot()
+                                        contextMenu!!.show(rect?.center ?: Offset(360f, 800f), menuItems)
+                                    } else {
+                                        menu = true
+                                    }
+                                }) {
+                                    Icon(Icons.Rounded.MoreVert, "更多选项", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            if (!useAppleMenu) {
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    watchLater?.let { add ->
+                                        DropdownMenuItem(text = { Text("稍后再看") }, onClick = { menu = false; add(video) })
+                                    }
+                                    onDislike?.let { dismiss ->
+                                        DropdownMenuItem(text = { Text("不感兴趣") }, onClick = { menu = false; dismiss() })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     if (!compact) {
         // Oolong editorial open feed item: clean author bar, bold title, rounded 16:9 cover, hairline divider
         Column(
@@ -747,7 +1024,7 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
         }
         Row(Modifier.padding(9.dp), verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
-                Text(video.title, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                Text(video.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(6.dp))
                 Text(remember(video.author, video.views) { "${video.author} · ${count(video.views)}" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -780,6 +1057,10 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
 }
 
 @Composable fun ErrorCard(message: String, retry: () -> Unit, official: (() -> Unit)? = null) {
+    if (LocalUiStyle.current == UiStyle.Refined) {
+        AppleErrorCard(message = message, retry = retry, official = official)
+        return
+    }
     Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth().padding(20.dp)) {
         Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             InterfaceIcon(Icons.Rounded.CloudOff, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.primary)
@@ -790,6 +1071,10 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
 }
 
 @Composable fun EmptyState(icon: ImageVector, title: String, subtitle: String) {
+    if (LocalUiStyle.current == UiStyle.Refined) {
+        AppleEmptyState(icon = icon, title = title, subtitle = subtitle)
+        return
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.size(80.dp)) {
             Box(contentAlignment = Alignment.Center) { InterfaceIcon(icon, null, Modifier.size(34.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer) }
@@ -797,151 +1082,6 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
         Spacer(Modifier.height(24.dp)); Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp)); Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-}
-
-@Composable fun ProfileScreen(model: MainViewModel, library: (String) -> Unit, settings: () -> Unit, login: () -> Unit) {
-    var confirmLogout by remember { mutableStateOf(false) }
-    RegisterBackdropBlur(confirmLogout)
-    val favPress = remember { MutableInteractionSource() }
-    val histPress = remember { MutableInteractionSource() }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 128.dp)) {
-        // Oolong-style minimal top-right action row
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { model.updateTheme(if (model.theme == "white") "system" else "white") }) {
-                InterfaceIcon(if (model.theme == "white") Icons.Rounded.LightMode else Icons.Rounded.DarkMode, "切换明暗主题", Modifier.size(23.dp))
-            }
-            IconButton(onClick = settings) {
-                InterfaceIcon(Icons.Rounded.Tune, "外观设置", Modifier.size(23.dp))
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        // Oolong-style bold left username + right 66dp circular avatar
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .clickable(enabled = !model.appAuthorized, onClick = login)
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f).padding(end = 16.dp)) {
-                Text(
-                    model.account?.name ?: "你好，探索者",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontSize = 27.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (model.appAuthorized) "App 授权已连接" else if (model.account == null) "点击登录哔哩哔哩" else "点击完成 App 授权",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (model.appAuthorized) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
-                    )
-                    if (!model.appAuthorized) {
-                        InterfaceIcon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
-            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.size(66.dp)) {
-                if (model.account != null) AsyncImage(model.account!!.avatar, "账号头像", Modifier.fillMaxSize().clip(CircleShape), contentScale = ContentScale.Crop)
-                else Box(contentAlignment = Alignment.Center) { InterfaceIcon(Icons.Rounded.AccountCircle, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-        }
-        Spacer(Modifier.height(22.dp))
-        // Oolong-style big bold numeral stats
-        Row(horizontalArrangement = Arrangement.spacedBy(34.dp)) {
-            Column(Modifier.clickable { library("我的收藏") }) {
-                Text("${model.favorites.size}", fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
-                Spacer(Modifier.height(2.dp))
-                Text("收藏", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Column(Modifier.clickable { library("观看历史") }) {
-                Text("${model.history.size}", fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
-                Spacer(Modifier.height(2.dp))
-                Text("足迹", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Column(Modifier.clickable { if (model.account == null) login() else library("稍后再看") }) {
-                Text("${model.watchLater.entries.size}", fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
-                Spacer(Modifier.height(2.dp))
-                Text("稍后再看", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Spacer(Modifier.height(24.dp))
-        // Oolong-style side-by-side rounded shortcut cards
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Surface(
-                onClick = { library("我的收藏") },
-                interactionSource = favPress,
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.weight(1f).pressScale(favPress, 0.965f)
-            ) {
-                Column(Modifier.padding(18.dp)) {
-                    InterfaceIcon(Icons.Rounded.BookmarkBorder, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
-                    Spacer(Modifier.height(14.dp))
-                    Text("我的收藏", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        if (model.favorites.isEmpty()) "保存在此设备" else "${model.favorites.size} 个本地收藏",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            Surface(
-                onClick = { library("观看历史") },
-                interactionSource = histPress,
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.weight(1f).pressScale(histPress, 0.965f)
-            ) {
-                Column(Modifier.padding(18.dp)) {
-                    InterfaceIcon(Icons.Rounded.History, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
-                    Spacer(Modifier.height(14.dp))
-                    Text("观看历史", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        model.history.firstOrNull()?.title ?: "暂无观看记录",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(22.dp))
-        // Oolong-style open monochrome rows (no heavy boxes)
-        OolongPlainRow(Icons.Rounded.WatchLater, "稍后再看", onClick = { if (model.account == null) login() else library("稍后再看") })
-        OolongPlainRow(Icons.Rounded.Folder, "账号收藏夹", onClick = { if (model.account == null) login() else library("账号收藏夹") })
-        OolongPlainRow(Icons.Rounded.ThumbUp, "已点赞的视频", onClick = { if (model.account == null) login() else library("已点赞的视频") })
-        OolongPlainRow(Icons.Rounded.Paid, "已投币的视频", onClick = { if (model.account == null) login() else library("已投币的视频") })
-        Spacer(Modifier.height(18.dp))
-        OolongPlainRow(
-            Icons.Rounded.Palette,
-            "外观与液态玻璃",
-            trailingText = if (model.uiStyle == "classic") "经典磨砂" else "液态玻璃",
-            onClick = settings
-        )
-        if (model.account != null) {
-            OolongPlainRow(
-                Icons.Rounded.Logout,
-                "退出登录",
-                onClick = { confirmLogout = true },
-                tint = MaterialTheme.colorScheme.error
-            )
-        }
-        model.accountError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)) }
-        Spacer(Modifier.height(28.dp))
-        Text("BiliFlow · ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    if (confirmLogout) AlertDialog(onDismissRequest = { confirmLogout = false }, title = { Text("退出此账号？") }, text = { Text("本地收藏和历史会保留。") },
-        confirmButton = { TextButton(onClick = { model.logout(); confirmLogout = false }) { Text("退出登录") } }, dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("取消") } })
 }
 
 @Composable fun MenuRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
@@ -968,8 +1108,14 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
             "这里，等待你的第一份喜欢", if (title == "我的收藏") "打开视频，点击收藏即可保存在这里" else "浏览过的视频会出现在这里") }
         items(videos, key = { it.id }) { VideoCard(it, { open(it) }, modifier = Modifier.animateItem()) }
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("清空观看历史？") }, text = { Text("将删除此设备上的所有观看记录。") },
-        confirmButton = { TextButton(onClick = { model.clearHistory(); confirm = false }) { Text("清空") } }, dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
+    if (confirm) AppleAlertDialog(
+        title = "清空观看历史？",
+        message = "将删除此设备上的所有观看记录。",
+        confirmLabel = "清空",
+        destructive = true,
+        onConfirm = { model.clearHistory(); confirm = false },
+        onDismiss = { confirm = false }
+    )
 }
 
 fun openExternal(context: android.content.Context, url: String) {

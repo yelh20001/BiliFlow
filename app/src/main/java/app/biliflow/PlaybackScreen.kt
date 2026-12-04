@@ -28,6 +28,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -35,6 +36,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,16 +55,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -77,6 +85,8 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -90,6 +100,8 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 
+private val LocalPausePlayerBackdrop = compositionLocalOf { false }
+
 private val displayDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault())
 fun displayDate(timestamp: Long): String = if (timestamp <= 0) "" else displayDateFormatter.format(Instant.ofEpochSecond(timestamp))
 fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt())
@@ -97,9 +109,9 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
 @Composable fun VideoScreen(video: Video, model: MainViewModel, onBack: () -> Unit, onLogin: () -> Unit = {},
     onAuthor: (Long) -> Unit = {}, onRelated: (Video) -> Unit = {}, onHome: () -> Unit = onBack, active: Boolean = true, routeKey: String = video.id) {
     val engine = model.playback
+    val liquid = isLiquidStyle()
     val context = LocalContext.current
     val activity = LocalActivity.current as? PlaybackActivity
-    var qualitySheet by remember { mutableStateOf(false) }
     var coinSheet by remember { mutableStateOf(false) }
     var folderSheet by remember { mutableStateOf(false) }
     val initial = remember(routeKey) { model.videoScenes.get(routeKey) }
@@ -126,6 +138,12 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
     LaunchedEffect(active, if (active) engine.fullScreen else false, if (active) engine.inPip else false, model.pipEnabled) { if (active) activity?.syncPlayerWindow() }
     val snack = remember { SnackbarHostState() }
     val noticeHaze = remember { HazeState() }
+    val detailHaze = remember { HazeState() }
+    val sharedPlayerBackdrop = remember(routeKey) { PlayerBackdropState() }
+    val commentBarCompactAnim = remember(routeKey) { Animatable(0f) }
+    val detailTopCompactAnim = remember(routeKey) { Animatable(0f) }
+    // Read only inside graphicsLayer/draw (ScaledGlassLayout) -> zero recomposition while scaling
+    val videoTopScale: () -> Float = remember(detailTopCompactAnim) { { 1f - 0.14f * detailTopCompactAnim.value.coerceIn(0f, 1f) } }
     val notice = if (active) engine.notice else null
     LaunchedEffect(notice) { notice?.let { snack.showSnackbar(it); engine.notice = null } }
     val pages = rememberPagerState(initialPage = initial.selectedTab.coerceIn(0, 1), pageCount = { 2 })
@@ -135,6 +153,78 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
     val detailList = rememberLazyListState(initialFirstVisibleItemIndex = initial.detailIndex, initialFirstVisibleItemScrollOffset = initial.detailOffset)
     val commentList = rememberLazyListState(initialFirstVisibleItemIndex = initial.commentIndex, initialFirstVisibleItemScrollOffset = initial.commentOffset)
     val inlineReplies = rememberInlineReplies(model.api, info?.aid ?: 0)
+    var composerOpen by remember(routeKey) { mutableStateOf(false) }
+    var replyTarget by remember(routeKey) { mutableStateOf<ReplyTarget?>(null) }
+    var composerText by remember(routeKey) { mutableStateOf("") }
+    var composerSubmitting by remember(routeKey) { mutableStateOf(false) }
+    var composerError by remember(routeKey) { mutableStateOf<String?>(null) }
+    LaunchedEffect(active, engine.fullScreen, engine.inPip, engine.minimized, pages.currentPage) {
+        if (!active || engine.fullScreen || engine.inPip || engine.minimized || pages.currentPage != 1) {
+            composerOpen = false
+        }
+    }
+    LaunchedEffect(composerOpen, model.account?.id) {
+        if (composerOpen && model.account != null) {
+            model.loadMentionFriends()
+        }
+    }
+    BackHandler(active && composerOpen && !composerSubmitting) { composerOpen = false }
+    val openReplyComposer: (ReplyTarget) -> Unit = { target ->
+        if (model.account == null) {
+            onLogin()
+        } else {
+            replyTarget = target
+            composerError = null
+            composerOpen = true
+        }
+    }
+    val submitComment: () -> Unit = {
+        if (!composerSubmitting) {
+            if (model.account == null) {
+                onLogin()
+            } else {
+                val aid = info?.aid ?: 0L
+                val raw = composerText.trim()
+                if (aid <= 0L) {
+                    composerError = "视频信息尚未加载完成，请稍候"
+                } else if (raw.isNotEmpty()) {
+                    val currentTarget = replyTarget
+                    val finalMessage = formatReplyMessage(raw, currentTarget?.targetName, currentTarget?.isSubReply == true)
+                    composerSubmitting = true
+                    composerError = null
+                    scope.launch {
+                        try {
+                            val posted = model.api.addComment(
+                                aid = aid,
+                                message = finalMessage,
+                                root = currentTarget?.root?.id ?: 0L,
+                                parent = currentTarget?.target?.id ?: 0L,
+                                account = model.account
+                            )
+                            if (currentTarget == null) {
+                                comments.prepend(posted.comment)
+                                launch { commentList.animateScrollToItem(0) }
+                            } else {
+                                inlineReplies.expandAndAddReply(currentTarget.root, posted.comment)
+                                comments.recordReply(currentTarget.root.id, posted.comment)
+                            }
+                            composerText = ""
+                            replyTarget = null
+                            composerError = null
+                            composerOpen = false
+                            launch { snack.showSnackbar(posted.toast) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            composerError = networkMessage(e)
+                        } finally {
+                            composerSubmitting = false
+                        }
+                    }
+                }
+            }
+        }
+    }
     val toggleInlineReplies: (Comment) -> Unit = { target ->
         val nowExpanded = inlineReplies.toggle(target)
         if (!nowExpanded) {
@@ -185,10 +275,16 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
         }
     }
     val fullscreen = active && (engine.fullScreen || engine.inPip)
-    RegisterBackdropBlur(active && !engine.pipPresentation && (qualitySheet || coinSheet || folderSheet))
+    RegisterBackdropBlur(active && !engine.pipPresentation && (coinSheet || folderSheet))
     val miniDragging by remember(engine) { derivedStateOf { engine.miniDragProgress > 0.001f || engine.minimized } }
     val useNoticeHaze = snack.currentSnackbarData != null && !miniDragging
     val screenBgColor = MaterialTheme.colorScheme.background
+    val coverTransition = LocalCoverTransition.current
+    val topEdgeBlurEnabled = LocalTopEdgeBlur.current
+    CompositionLocalProvider(
+        LocalPlayerBackdrop provides sharedPlayerBackdrop,
+        LocalForcePlayerBackdrop provides (composerOpen && active && !engine.pipPresentation && !engine.minimized)
+    ) {
     Box(
         Modifier
             .fillMaxSize()
@@ -201,45 +297,180 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                 if (color.alpha > 0f) drawRect(color)
             }
     ) {
+        CompositionLocalProvider(
+            LocalPausePlayerBackdrop provides (pages.isScrollInProgress || coverTransition?.flight != null || engine.miniDragProgress > 0.001f)
+        ) {
         Box(Modifier.fillMaxSize().then(if (useNoticeHaze) Modifier.hazeSource(noticeHaze) else Modifier)) {
-        PlaybackFrame(engine, { if (engine.minimized) onHome() else onBack() }, { qualitySheet = true }, active = active, poster = video, toolbar = {
-            val addWatchLater = LocalWatchLaterAction.current
-            val saved = model.favorites.any { it.id == video.id }
-            val bookmarkScale = remember { Animatable(1f) }
-            var previousSaved by remember(video.id) { mutableStateOf(saved) }
-            LaunchedEffect(saved) {
-                if (saved && !previousSaved) {
-                    bookmarkScale.snapTo(0.82f)
-                    bookmarkScale.animateTo(1.24f, spring(dampingRatio = 0.45f, stiffness = 620f))
-                    bookmarkScale.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 460f))
+        PlaybackFrame(
+            engine = engine,
+            onBack = { if (engine.minimized) onHome() else onBack() },
+            active = active,
+            poster = video,
+            overlayDetails = true,
+            toolbarBelowPlayer = model.playerTopToolbarBelow,
+            topBackdrop = if (topEdgeBlurEnabled && !model.playerTopToolbarBelow) {
+                { VideoTopBarGradientBlur(haze = detailHaze) }
+            } else null,
+            toolbar = {
+                val addWatchLater = LocalWatchLaterAction.current
+                val toolbarView = androidx.compose.ui.platform.LocalView.current
+                val toolbarDensity = LocalDensity.current
+                val shareVideo: () -> Unit = {
+                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "${video.title}\nhttps://www.bilibili.com/video/${video.id}") }, "分享视频"))
                 }
-                previousSaved = saved
-            }
-            val bookmarkTint by animateColorAsState(if (saved) MaterialTheme.colorScheme.primary else LocalContentColor.current, tween(180), label = "bookmark tint")
-            val shareVideo: () -> Unit = {
-                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "${video.title}\nhttps://www.bilibili.com/video/${video.id}") }, "分享视频"))
-            }
-            LiquidScreenTopBar(title = "正在观看", onBack = onBack, includeStatusBarPadding = false) {
-                IconButton(onClick = onHome, modifier = Modifier.size(38.dp)) { InterfaceIcon(Icons.Rounded.Home, "返回浏览页面", Modifier.size(20.dp)) }
-                IconButton(onClick = { addWatchLater?.invoke(info?.video ?: video) }, enabled = active && !model.watchLater.busy, modifier = Modifier.size(38.dp)) { InterfaceIcon(Icons.Rounded.WatchLater, "稍后再看", Modifier.size(20.dp)) }
-                IconButton(onClick = { model.toggleFavorite(info?.video ?: video) }, modifier = Modifier.size(38.dp)) {
-                    AnimatedContent(
-                        targetState = saved,
-                        transitionSpec = { (scaleIn(tween(150), 0.75f) + fadeIn(tween(130))) togetherWith (scaleOut(tween(120), 0.75f) + fadeOut(tween(100))) },
-                        label = "bookmark icon"
-                    ) { isSaved ->
-                        InterfaceIcon(if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder, "本地收藏", Modifier.size(20.dp).graphicsLayer { scaleX = bookmarkScale.value; scaleY = bookmarkScale.value }, tint = bookmarkTint)
+                val moveTabsToToolbar = model.toolbarVideoTabs
+                val refined = LocalUiStyle.current == UiStyle.Refined
+                Row(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LiquidGlassCircleButton(
+                        onClick = {
+                            AppleHaptics.tick(toolbarView)
+                            onBack()
+                        },
+                        haze = detailHaze,
+                        size = 40.dp,
+                        scale = videoTopScale
+                    ) {
+                        InterfaceIcon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", Modifier.size(19.dp))
+                    }
+                    if (moveTabsToToolbar) {
+                        BoxWithConstraints(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            val availW = maxWidth
+                            val compactLabels = availW < 192.dp
+                            val toolbarTabOptions = if (compactLabels) {
+                                listOf("简介", if (comments.count > 0) "评论 ${count(comments.count.toLong())}" else "评论")
+                            } else {
+                                listOf("简介与推荐", if (comments.count > 0) "评论 · ${if (liquid) count(comments.count.toLong()) else comments.count.toString()}" else "评论")
+                            }
+                            val capsuleW = availW.coerceIn(132.dp, 260.dp)
+                            val capsuleH = 40.dp
+                            if (refined) {
+                                AppleSegmentedControl(
+                                    options = toolbarTabOptions,
+                                    selectedIndex = pages.currentPage,
+                                    onSelect = { if (active && !composerOpen && it != pages.currentPage) scope.launch { pages.animateScrollToPage(it) } },
+                                    height = 38.dp,
+                                    modifier = Modifier
+                                        .width(capsuleW)
+                                        .graphicsLayer {
+                                            scaleX = videoTopScale()
+                                            scaleY = scaleX
+                                        }
+                                        .testTag("toolbar_video_details_tabs")
+                                )
+                            } else {
+                                OolongTopGlassSegmentedCapsule(
+                                    options = toolbarTabOptions,
+                                    selectedIndex = pages.currentPage,
+                                    onSelect = { if (active && !composerOpen && it != pages.currentPage) scope.launch { pages.animateScrollToPage(it) } },
+                                    haze = detailHaze,
+                                    width = capsuleW,
+                                    height = capsuleH,
+                                    fontSize = if (availW < 216.dp) 12.5.sp else 13.5.sp,
+                                    scale = videoTopScale,
+                                    modifier = Modifier.testTag("toolbar_video_details_tabs")
+                                )
+                            }
+                        }
+                    } else {
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            OolongTopGlassTitlePill(
+                                title = "正在观看",
+                                haze = detailHaze,
+                                scale = videoTopScale
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (moveTabsToToolbar) 6.dp else 8.dp)
+                    ) {
+                        val actionBtnSize = if (moveTabsToToolbar) 38.dp else 40.dp
+                        LiquidGlassCircleButton(
+                            onClick = {
+                                AppleHaptics.tick(toolbarView)
+                                engine.updateFullScreen(true)
+                            },
+                            haze = detailHaze,
+                            enabled = active,
+                            size = actionBtnSize,
+                            scale = videoTopScale
+                        ) {
+                            InterfaceIcon(Icons.Rounded.Fullscreen, "全屏", Modifier.size(19.dp))
+                        }
+                        LiquidGlassCircleButton(
+                            onClick = {
+                                AppleHaptics.tick(toolbarView)
+                                onHome()
+                            },
+                            haze = detailHaze,
+                            size = actionBtnSize,
+                            scale = videoTopScale
+                        ) {
+                            InterfaceIcon(Icons.Rounded.Home, "返回浏览页面", Modifier.size(19.dp))
+                        }
+                        LiquidGlassCircleButton(
+                            onClick = {
+                                AppleHaptics.tick(toolbarView)
+                                addWatchLater?.invoke(info?.video ?: video)
+                            },
+                            haze = detailHaze,
+                            enabled = active && !model.watchLater.busy,
+                            size = actionBtnSize,
+                            scale = videoTopScale
+                        ) {
+                            InterfaceIcon(Icons.Rounded.WatchLater, "稍后再看", Modifier.size(19.dp))
+                        }
+                        LiquidGlassCircleButton(
+                            onClick = {
+                                AppleHaptics.tick(toolbarView)
+                                shareVideo()
+                            },
+                            haze = detailHaze,
+                            size = actionBtnSize,
+                            scale = videoTopScale
+                        ) {
+                            InterfaceIcon(Icons.Rounded.Share, "分享", Modifier.size(19.dp))
+                        }
                     }
                 }
-                IconButton(onClick = shareVideo, modifier = Modifier.size(38.dp)) { InterfaceIcon(Icons.Rounded.Share, "分享", Modifier.size(20.dp)) }
             }
-        }) {
-            val detailsHaze = remember { HazeState() }
-            val gestureBlurAlpha = LocalPlayerGestureBlur.current
-            val floatingTabPadding = 62.dp
-            Box(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxSize().hazeSource(detailsHaze).background(MaterialTheme.colorScheme.background)) {
-                HorizontalPager(state = pages, modifier = Modifier.fillMaxSize().testTag("video_details_page_${pages.currentPage}"), userScrollEnabled = active) { page ->
+        ) {
+            VideoDetailsTabs(
+                pages = pages,
+                enabled = active,
+                userScrollEnabled = active && !composerOpen,
+                showTabs = !model.toolbarVideoTabs,
+                commentCount = comments.count,
+                haze = detailHaze,
+                onCompactChange = { isCompact ->
+                    scope.launch {
+                        detailTopCompactAnim.animateTo(
+                            targetValue = if (liquid && isCompact) 1f else 0f,
+                            animationSpec = spring(dampingRatio = 1f, stiffness = 360f)
+                        )
+                    }
+                },
+                onCommentCompactChange = { isCompact ->
+                    scope.launch {
+                        commentBarCompactAnim.animateTo(
+                            targetValue = if (liquid && isCompact) 1f else 0f,
+                            animationSpec = spring(dampingRatio = 1f, stiffness = 380f)
+                        )
+                    }
+                },
+                atTop = { page -> if (page == 0) !detailList.canScrollBackward else !commentList.canScrollBackward }
+            ) { page, scroll, floatingTabPadding ->
                 if (page == 0) {
                     val relatedRefreshState = rememberPullToRefreshState()
                     val relatedRefreshing = related.loading && related.videos.isNotEmpty()
@@ -256,7 +487,7 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                         },
                         modifier = Modifier.fillMaxSize()
                     ) {
-            LazyColumn(Modifier.fillMaxSize(), state = detailList, contentPadding = PaddingValues(top = floatingTabPadding, bottom = 24.dp)) {
+            LazyColumn(Modifier.fillMaxSize().then(scroll), state = detailList, contentPadding = PaddingValues(top = floatingTabPadding, bottom = 24.dp)) {
                 if (active && engine.queue.current != null) item("playback_queue", contentType = "queue") {
                     val queue = engine.queue
                     Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp).testTag("playback_queue")) {
@@ -274,31 +505,60 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                 (if (active) engine.error else null)?.let { message -> item("playback_error", contentType = "error") { ErrorCard(message, engine::retry) { openExternal(context, "https://www.bilibili.com/video/${video.id}") } } }
                 item("video_header", contentType = "header") {
                     Column(Modifier.padding(20.dp)) {
-                        Text(info?.video?.title ?: video.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            info?.video?.title ?: video.title,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                lineHeight = 25.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.2).sp
+                            )
+                        )
                         Spacer(Modifier.height(10.dp))
                         Text("${count(video.views)} 次观看${info?.publishedAt?.takeIf { it > 0 }?.let { "  ·  ${displayDate(it)}" }.orEmpty()}",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(20.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AsyncImage(info?.authorFace, "作者头像", Modifier.size(48.dp).clip(CircleShape).clickable(enabled = (info?.authorId ?: 0) > 0) { info?.authorId?.let(onAuthor) })
+                        Spacer(Modifier.height(if (liquid) 16.dp else 20.dp))
+                        if (liquid) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Row(
+                            modifier = if (liquid) Modifier.fillMaxWidth().padding(vertical = 12.dp) else Modifier,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AsyncImage(info?.authorFace, "作者头像", Modifier.size(if (liquid) 42.dp else 48.dp).clip(CircleShape).clickable(enabled = (info?.authorId ?: 0) > 0) { info?.authorId?.let(onAuthor) })
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                 Text(info?.video?.author ?: video.author, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(fans?.let { "${count(it)} 粉丝" } ?: "粉丝数加载中…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val fanLabel = fans?.let { "${count(it)} 粉丝" }
+                                if (fanLabel != null || !liquid) {
+                                    Text(fanLabel ?: "粉丝数加载中…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                             val followContainer by animateColorAsState(if (relation.following) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primary, tween(220), label = "follow container")
                             val followContent by animateColorAsState(if (relation.following) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimary, tween(220), label = "follow content")
+                            val followView = androidx.compose.ui.platform.LocalView.current
+                            val followInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                            val followPressed by followInteraction.collectIsPressedAsState()
+                            val followEnabled = info != null && active && ready && !engine.actionBusy && !engine.relationLoading && info.authorId != model.account?.id
                             Button(
                                 onClick = {
+                                    AppleHaptics.impact(followView)
                                     if (model.account == null) onLogin() else info?.let { data ->
                                         val follow = !relation.following
                                         engine.action({ it.copy(following = follow) }) { model.api.follow(data.authorId, follow) }
                                     }
                                 },
-                                enabled = info != null && active && ready && !engine.actionBusy && !engine.relationLoading && info.authorId != model.account?.id,
+                                enabled = followEnabled,
+                                interactionSource = followInteraction,
                                 shape = CircleShape,
                                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = followContainer, contentColor = followContent),
-                                modifier = Modifier.animateContentSize(spring(dampingRatio = 0.8f, stiffness = 420f))
+                                modifier = Modifier
+                                    .liquidGlassPressPhysics(
+                                        pressed = followPressed && followEnabled,
+                                        shape = CircleShape,
+                                        expandScaleX = 1.08f,
+                                        expandScaleY = 1.09f,
+                                        glowStrength = 1.25f
+                                    )
+                                    .animateContentSize(spring(dampingRatio = 0.8f, stiffness = 420f))
                             ) {
                                 AnimatedContent(
                                     targetState = relation.following,
@@ -309,21 +569,26 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                                 }
                             }
                         }
-                        Spacer(Modifier.height(18.dp))
-                        LiquidGroupedCard {
-                            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                InteractionButton("like", if (relation.liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp, if (relation.liked) "已点赞" else "点赞", relation.liked, active && ready && !engine.actionBusy && !engine.relationLoading) {
-                                    if (model.account == null) onLogin() else {
-                                        val liked = !relation.liked
-                                        engine.action({ it.copy(liked = liked) }) { model.api.like(video.id, liked) }
-                                    }
+                        Spacer(Modifier.height(10.dp))
+                        val interactionsEnabled = active && ready && !engine.actionBusy && !engine.relationLoading
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            InteractionButton("like", if (relation.liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+                                if (relation.liked) "已点赞" else "点赞", relation.liked, interactionsEnabled, Modifier.weight(1f)) {
+                                if (model.account == null) onLogin() else {
+                                    val liked = !relation.liked
+                                    engine.action({ it.copy(liked = liked) }) { model.api.like(video.id, liked) }
                                 }
-                                InteractionButton("coin", if (relation.coins > 0) Icons.Rounded.Paid else Icons.Outlined.Paid, if (relation.coins > 0) "已投 ${relation.coins} 枚" else "投币", relation.coins > 0, active && ready && !engine.actionBusy && !engine.relationLoading) {
-                                    if (model.account == null) onLogin() else coinSheet = true
-                                }
-                                InteractionButton("favorite", if (relation.favorite) Icons.Rounded.Star else Icons.Outlined.StarBorder, if (relation.favorite) "已收藏" else "账号收藏", relation.favorite, active && ready && !engine.actionBusy && !engine.relationLoading) {
-                                    if (model.account == null) onLogin() else folderSheet = true
-                                }
+                            }
+                            InteractionButton("coin", if (relation.coins > 0) Icons.Rounded.Paid else Icons.Outlined.Paid,
+                                if (relation.coins > 0) "已投 ${relation.coins} 枚" else "投币", relation.coins > 0, interactionsEnabled, Modifier.weight(1f)) {
+                                if (model.account == null) onLogin() else coinSheet = true
+                            }
+                            InteractionButton("favorite", if (relation.favorite) Icons.Rounded.Star else Icons.Outlined.StarBorder,
+                                if (relation.favorite) "已收藏" else "收藏", relation.favorite, interactionsEnabled, Modifier.weight(1f)) {
+                                if (model.account == null) onLogin() else folderSheet = true
                             }
                         }
                     }
@@ -340,7 +605,7 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                         val description = (info?.video?.description ?: video.description).ifBlank { "UP 主还没有填写简介" }
                         Text(description, maxLines = if (expandedDescription) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.blurPulse(expandedDescription, maxBlur = 5.dp, durationMs = 220))
+                            modifier = if (liquid) Modifier else Modifier.blurPulse(expandedDescription, maxBlur = 5.dp, durationMs = 220))
                         if (description.length > 80) TextButton(onClick = { expandedDescription = !expandedDescription }) { Text(if (expandedDescription) "收起简介" else "展开简介") }
                     }
                 }
@@ -370,90 +635,405 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                                 else "${commentList.firstVisibleItemIndex}_${commentList.firstVisibleItemScrollOffset}"
                             }.collect { pos -> if (pos != null && pos != settledCommentPos) settledCommentPos = pos }
                         }
-                        LazyColumn(Modifier.fillMaxSize().semantics { semanticsTestTag = "video_comment_position_$settledCommentPos" }, state = commentList, contentPadding = PaddingValues(top = floatingTabPadding, bottom = 24.dp)) {
-                            if (info != null) commentItems(comments, inlineReplies = inlineReplies, onToggleReplies = toggleInlineReplies, onRefresh = refreshComments)
+                        LazyColumn(Modifier.fillMaxSize().then(scroll).semantics { semanticsTestTag = "video_comment_position_$settledCommentPos" }, state = commentList, contentPadding = PaddingValues(top = floatingTabPadding, bottom = 96.dp)) {
+                            if (info != null) commentItems(
+                                state = comments,
+                                inlineReplies = inlineReplies,
+                                onToggleReplies = toggleInlineReplies,
+                                onReply = openReplyComposer,
+                                activeReplyTargetId = if (composerOpen) replyTarget?.target?.id else null,
+                                onRefresh = refreshComments
+                            )
                         }
                     }
                 }
-                }
-                }
-                Box(Modifier.align(Alignment.TopCenter).padding(top = 10.dp)) {
-                    OolongTopGlassSegmentedCapsule(
-                        options = listOf("简介与推荐", if (comments.count > 0) "评论 · ${comments.count}" else "评论"),
-                        selectedIndex = pages.currentPage,
-                        onSelect = { scope.launch { pages.animateScrollToPage(it) } },
-                        haze = detailsHaze,
-                        width = 252.dp,
-                        height = 42.dp
-                    )
-                }
-                if (LocalPlayerGestureActive.current) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = gestureBlurAlpha().coerceIn(0f, 1f) }
-                            .hazeEffect(detailsHaze, gestureVeilHazeStyle()) { inputScale = HazeInputScale.Fixed(0.25f) }
-                    )
-                }
             }
         }
         }
-        if (active && !engine.pipPresentation && !engine.minimized) PlaybackNoticeHost(snack, noticeHaze, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+        }
+        if (active && !engine.pipPresentation && !engine.minimized && !fullscreen) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val wide = useSideBySidePlayer(maxWidth.value.toInt(), maxHeight.value.toInt())
+                val composerModifier = if (wide) {
+                    Modifier.align(Alignment.BottomEnd).fillMaxHeight().fillMaxWidth(0.38f)
+                } else {
+                    Modifier.fillMaxSize()
+                }
+                LiquidCommentComposerOverlay(
+                    haze = detailHaze,
+                    tabPresence = { (pages.currentPage + pages.currentPageOffsetFraction).coerceIn(0f, 1f) },
+                    compactProgress = { commentBarCompactAnim.value.coerceIn(0f, 1f) },
+                    expanded = composerOpen,
+                    onExpandedChange = { open ->
+                        composerOpen = open
+                        if (!open) composerError = null
+                    },
+                    replyTarget = replyTarget,
+                    onClearReplyTarget = { replyTarget = null },
+                    text = composerText,
+                    onTextChange = {
+                        composerText = it
+                        if (composerError != null) composerError = null
+                    },
+                    submitting = composerSubmitting,
+                    error = composerError,
+                    onDismissError = { composerError = null },
+                    account = model.account,
+                    onRequireLogin = onLogin,
+                    onSubmit = submitComment,
+                    recentMentions = if (composerOpen) model.recentMentions else emptyList(),
+                    friendMentions = if (composerOpen) model.friendMentions else emptyList(),
+                    followedAuthors = if (composerOpen) model.dynamicAuthors else emptyList(),
+                    videoAuthor = if (composerOpen) info?.let { MentionCandidate(it.authorId, it.video.author, it.authorFace, "UP主") } else null,
+                    commenters = if (composerOpen) comments.items else emptyList(),
+                    onMentionSelected = model::recordRecentMention,
+                    modifier = composerModifier
+                )
+            }
+        }
+        if (active && !engine.pipPresentation && !engine.minimized) {
+            PlaybackNoticeHost(
+                snack,
+                noticeHaze,
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = if (pages.currentPage == 1) 72.dp else 0.dp)
+            )
+        }
     }
-    if (active && qualitySheet && !engine.pipPresentation) ModalBottomSheet(
-        onDismissRequest = { qualitySheet = false },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = liquidSheetContainerColor(),
-        scrimColor = liquidSheetScrimColor(),
-        dragHandle = null
-    ) {
-        OolongSheetHeader(
-            title = "清晰度",
-            subtitle = "首选：${qualityLabel(model.preferredQuality)} · 仅展示账号可获取的画质",
-            onClose = { qualitySheet = false }
-        )
-        LazyColumn(Modifier.heightIn(max = 420.dp), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-            items(engine.qualities, key = { it.id }) { quality ->
-                ListItem(headlineContent = { Text(quality.label) }, supportingContent = { if (!quality.available) Text("当前账号不可用") },
-                    trailingContent = { RadioButton(selected = engine.quality == quality.id, onClick = null, enabled = quality.available) },
-                    modifier = Modifier.fillMaxWidth().clickable(enabled = quality.available) { engine.selectQuality(quality.id); qualitySheet = false }, colors = ListItemDefaults.colors(containerColor = Color.Transparent))
-            }
-        }
     }
     if (active && !engine.pipPresentation && coinSheet && info != null) CoinDialog(engine, info.aid, model.api) { coinSheet = false }
     if (active && !engine.pipPresentation && folderSheet && info != null && model.account != null) FavoriteSheet(model.api, model.account!!.id, info.aid, engine) { folderSheet = false }
 }
 
-@Composable private fun InteractionButton(kind: String, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, selected: Boolean, enabled: Boolean, action: () -> Unit) {
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+/**
+ * Aesthetic vertical progressive blur + soft atmospheric gradient bridging the system
+ * status bar into the top edge of the video player, allowing scrolled details & comments
+ * to softly shine and refract through the independent top Liquid Glass controls.
+ */
+@Composable
+private fun VideoTopBarGradientBlur(
+    haze: HazeState,
+    modifier: Modifier = Modifier
+) {
+    val dark = isDarkSurface()
+    val density = LocalDensity.current
+    val cushionPx = with(density) { 28.dp.toPx() }
+    val background = MaterialTheme.colorScheme.background
+    val maskCache = remember { object { var h = -1f; var brush: Brush? = null } }
+    val tintCache = remember(dark, background) { object { var h = -1f; var brush: Brush? = null } }
+    Box(modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    val h = size.height.coerceAtLeast(1f)
+                    drawContent()
+                    val maskBrush = if (maskCache.brush != null && maskCache.h == h) {
+                        maskCache.brush!!
+                    } else {
+                        val visibleBottom = (h - cushionPx).coerceAtLeast(h * 0.65f)
+                        val endFrac = (visibleBottom / h).coerceIn(0.1f, 0.96f)
+                        val hiddenFade = (endFrac + (1f - endFrac) * 0.65f).coerceIn(endFrac, 1f)
+                        // Progressive gradient from 100% at screen top down to 28% right at the video player's top edge
+                        // (remaining 28% -> 0% fades strictly inside the hidden cushion behind the player -> zero flicker!)
+                        Brush.verticalGradient(
+                            0.00f to Color.Black,
+                            (endFrac * 0.42f) to Color.Black.copy(alpha = 0.86f),
+                            (endFrac * 0.76f) to Color.Black.copy(alpha = 0.56f),
+                            endFrac to Color.Black.copy(alpha = 0.28f),
+                            hiddenFade to Color.Transparent,
+                            1.00f to Color.Transparent
+                        ).also { maskCache.h = h; maskCache.brush = it }
+                    }
+                    drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
+                }
+                .hazeEffect(haze, oolongEdgeBlurStyle()) { inputScale = HazeInputScale.Fixed(0.32f) }
+        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val h = size.height.coerceAtLeast(1f)
+                    val tintBrush = if (tintCache.brush != null && tintCache.h == h) {
+                        tintCache.brush!!
+                    } else {
+                        val visibleBottom = (h - cushionPx).coerceAtLeast(h * 0.65f)
+                        val endFrac = (visibleBottom / h).coerceIn(0.1f, 0.96f)
+                        Brush.verticalGradient(
+                            0.00f to background.copy(alpha = if (dark) 0.54f else 0.58f),
+                            (endFrac * 0.50f) to background.copy(alpha = if (dark) 0.30f else 0.34f),
+                            endFrac to background.copy(alpha = if (dark) 0.14f else 0.16f),
+                            1.00f to Color.Transparent
+                        ).also { tintCache.h = h; tintCache.brush = it }
+                    }
+                    drawRect(brush = tintBrush)
+                }
+        )
+    }
+}
+
+@Composable
+internal fun VideoDetailsTabs(
+    pages: PagerState,
+    enabled: Boolean,
+    commentCount: Int,
+    haze: HazeState = remember { HazeState() },
+    onCompactChange: (Boolean) -> Unit = {},
+    onCommentCompactChange: (Boolean) -> Unit = {},
+    atTop: (Int) -> Boolean,
+    modifier: Modifier = Modifier,
+    userScrollEnabled: Boolean = enabled,
+    showTabs: Boolean = true,
+    bottomOverlay: @Composable BoxScope.(tabPresence: () -> Float, commentCompact: () -> Float) -> Unit = { _, _ -> },
+    content: @Composable (page: Int, scroll: Modifier, contentTop: Dp) -> Unit
+) {
+    val liquid = isLiquidStyle()
+    val refined = LocalUiStyle.current == UiStyle.Refined
+    val scope = rememberCoroutineScope()
+    val details = rememberScrollChromeState(liquid && enabled && pages.currentPage == 0, dragOnly = true)
+    val comments = rememberScrollChromeState(liquid && enabled && pages.currentPage == 1, dragOnly = true)
+    val detailAtTop = atTop(0)
+    val commentsAtTop = atTop(1)
+    LaunchedEffect(detailAtTop) { if (detailAtTop) details.expand() }
+    LaunchedEffect(commentsAtTop) { if (commentsAtTop) comments.expand() }
+    val currentOnCompactChange by rememberUpdatedState(onCompactChange)
+    val currentOnCommentCompactChange by rememberUpdatedState(onCommentCompactChange)
+    val progressAnim = remember { Animatable(0f) }
+    val commentCompactAnim = remember { Animatable(0f) }
+    LaunchedEffect(details, comments, pages, liquid) {
+        snapshotFlow { if (pages.currentPage == 0) details.compact else comments.compact }
+            .distinctUntilChanged()
+            .collectLatest { isCompact ->
+                currentOnCompactChange(isCompact)
+                progressAnim.animateTo(
+                    targetValue = if (liquid && isCompact) 1f else 0f,
+                    animationSpec = spring(dampingRatio = 1f, stiffness = 380f)
+                )
+            }
+    }
+    LaunchedEffect(comments, liquid) {
+        snapshotFlow { comments.compact }
+            .distinctUntilChanged()
+            .collectLatest { isCompact ->
+                currentOnCommentCompactChange(isCompact)
+                commentCompactAnim.animateTo(
+                    targetValue = if (liquid && isCompact) 1f else 0f,
+                    animationSpec = spring(dampingRatio = 1f, stiffness = 380f)
+                )
+            }
+    }
+    val progress = progressAnim.asState()
+    val commentCompactProgress = commentCompactAnim.asState()
+    val density = LocalDensity.current
+    val topInset = LocalDetailTopInset.current
+    val height = if (refined) 40.dp * density.fontScale.coerceIn(1f, 1.35f) else if (liquid) 56.dp * density.fontScale.coerceIn(1f, 1.5f) else 42.dp
+    val top = if (refined) 10.dp else if (liquid) 8.dp else 10.dp
+    val contentTop = topInset + if (!showTabs) 4.dp else if (refined) top + height + 10.dp else if (liquid) top + height + 10.dp else 62.dp
+    val background = MaterialTheme.colorScheme.background
+
+    var settleTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(enabled, pages.settledPage) {
+        if (enabled) {
+            kotlinx.coroutines.delay(240)
+            settleTick += 1
+        }
+    }
+    Box(modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .hazeSource(haze)
+                .drawBehind {
+                    // Refresh HazeArea cleanly after video-detail entry transition and page changes
+                    @Suppress("UNUSED_EXPRESSION")
+                    settleTick + pages.currentPage
+                }
+                .background(background)
+        ) {
+            HorizontalPager(
+                state = pages,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("video_details_page_${pages.currentPage}"),
+                userScrollEnabled = userScrollEnabled
+            ) { page ->
+                val chrome = if (page == 0) details else comments
+                content(page, if (liquid) Modifier.nestedScroll(chrome) else Modifier, contentTop)
+            }
+        }
+        val tabOptions = listOf("简介与推荐", if (commentCount > 0) "评论 · ${if (liquid) count(commentCount.toLong()) else commentCount.toString()}" else "评论")
+        if (showTabs) {
+        if (refined) {
+            val apple = LocalAppleColors.current
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(top = topInset)
+                    .hazeEffect(haze, liquidGlassStyle(LocalGlassConfig.current)) { inputScale = HazeInputScale.Fixed(0.38f) }
+                    .background(apple.systemBackground.copy(alpha = 0.72f))
+                    .testTag("liquid_video_details_tabs")
+            ) {
+                AppleSegmentedControl(
+                    options = tabOptions,
+                    selectedIndex = pages.currentPage,
+                    onSelect = { if (enabled && it != pages.currentPage) scope.launch { pages.animateScrollToPage(it) } },
+                    height = height,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 9.dp)
+                        .graphicsLayer {
+                            scaleX = 1f - 0.14f * progress.value
+                            scaleY = scaleX
+                        }
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = apple.separator)
+            }
+        } else {
+            OolongTopGlassSegmentedCapsule(
+                options = tabOptions,
+                selectedIndex = pages.currentPage,
+                onSelect = { if (enabled && it != pages.currentPage) scope.launch { pages.animateScrollToPage(it) } },
+                haze = haze,
+                width = if (liquid) 284.dp else 252.dp,
+                height = height,
+                scale = { 1f - 0.28f * progress.value.coerceIn(0f, 1f) },
+                modifier = Modifier.align(Alignment.TopCenter)
+                    .padding(top = topInset + top, start = 12.dp, end = 12.dp)
+                    .testTag(if (liquid) "liquid_video_details_tabs" else "classic_video_details_tabs")
+            )
+        }
+        }
+        bottomOverlay(
+            { (pages.currentPage + pages.currentPageOffsetFraction).coerceIn(0f, 1f) },
+            { commentCompactProgress.value.coerceIn(0f, 1f) }
+        )
+        if (LocalPlayerGestureActive.current) {
+            val opacity = LocalPlayerGestureBlur.current
+            Box(
+                Modifier.fillMaxSize()
+                    .graphicsLayer { alpha = opacity().coerceIn(0f, 1f) }
+                    .hazeEffect(haze, gestureVeilHazeStyle()) { inputScale = HazeInputScale.Fixed(0.25f) }
+            )
+        }
+    }
+}
+
+@Composable private fun InteractionButton(
+    kind: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    action: () -> Unit
+) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val apple = LocalAppleColors.current
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    LaunchedEffect(pressed) { if (pressed && enabled) AppleHaptics.tick(view) }
     val pop = remember(kind) { Animatable(1f) }
     var previous by remember(kind) { mutableStateOf(selected) }
     LaunchedEffect(selected) {
         if (selected && !previous) {
             pop.snapTo(0.8f)
-            pop.animateTo(1.26f, spring(dampingRatio = 0.42f, stiffness = 620f))
-            pop.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 450f))
+            pop.animateTo(1.24f, spring(dampingRatio = 0.44f, stiffness = 620f))
+            pop.animateTo(1f, spring(dampingRatio = 0.68f, stiffness = 450f))
         }
         previous = selected
     }
-    val tint by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, tween(180), label = "interaction tint")
-    TextButton(onClick = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove); action() }, enabled = enabled, modifier = Modifier.testTag("interaction_${kind}_${if (selected) "selected" else "idle"}").semantics { this.selected = selected }) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            AnimatedContent(
-                targetState = icon,
-                transitionSpec = { (scaleIn(tween(150), 0.78f) + fadeIn(tween(130))) togetherWith (scaleOut(tween(120), 0.78f) + fadeOut(tween(100))) },
-                label = "interaction icon"
-            ) { currentIcon ->
-                InterfaceIcon(currentIcon, null, Modifier.size(26.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value }, tint = tint)
+    val colors = MaterialTheme.colorScheme
+    val tint by animateColorAsState(
+        when {
+            !enabled -> colors.onSurface.copy(alpha = 0.38f)
+            selected -> colors.primary
+            else -> colors.onSurface
+        },
+        tween(180), label = "interaction tint"
+    )
+    val fill by animateColorAsState(
+        when {
+            selected -> colors.primary.copy(alpha = if (apple.isDark) 0.22f else 0.13f)
+            else -> apple.secondarySystemFill
+        },
+        tween(180), label = "interaction background"
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        modifier = modifier
+            .height(44.dp)
+            .liquidGlassPressPhysics(
+                pressed = pressed && enabled,
+                shape = CircleShape,
+                expandScaleX = 1.06f,
+                expandScaleY = 1.09f,
+                glowStrength = 1.28f
+            )
+            .clip(CircleShape)
+            .background(fill)
+            .subtleWhiteEdge(CircleShape)
+            .testTag("interaction_${kind}_${if (selected) "selected" else "idle"}")
+            .semantics {
+                contentDescription = label
+                this.selected = selected
             }
-            Spacer(Modifier.height(6.dp)); InterfaceLabel(label, fontSize = 12.sp, hdr = enabled && LocalInterfaceHdr.current)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                AppleHaptics.impact(view)
+                action()
+            }
+            .padding(horizontal = 12.dp)
+    ) {
+        AnimatedContent(
+            targetState = icon,
+            transitionSpec = { (scaleIn(tween(150), 0.78f) + fadeIn(tween(130))) togetherWith (scaleOut(tween(120), 0.78f) + fadeOut(tween(100))) },
+            label = "interaction icon"
+        ) { currentIcon ->
+            InterfaceIcon(
+                currentIcon,
+                null,
+                Modifier.size(19.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value },
+                tint = tint,
+                hdr = enabled && LocalInterfaceHdr.current
+            )
         }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            fontSize = 13.5.sp,
+            color = tint,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+// Retire the collector's buffers on cancellation. PixelCopy may still own the destination.
+private suspend fun copyVideoBackdrop(
+    view: android.view.SurfaceView,
+    dest: Bitmap,
+    handler: android.os.Handler
+): Boolean = suspendCancellableCoroutine { continuation ->
+    try {
+        android.view.PixelCopy.request(view, dest, { result ->
+            if (continuation.isActive) continuation.resume(result == android.view.PixelCopy.SUCCESS)
+        }, handler)
+    } catch (_: IllegalArgumentException) {
+        if (continuation.isActive) continuation.resume(false)
     }
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-@Composable fun PlayerSurface(engine: PlaybackController, modifier: Modifier, onBack: () -> Unit, quality: () -> Unit, motion: PlayerMotion) {
+@Composable fun PlayerSurface(engine: PlaybackController, modifier: Modifier, onBack: () -> Unit, motion: PlayerMotion) {
     val activity = LocalActivity.current as? PlaybackActivity
     val compact = engine.minimized && !engine.inPip
     var controls by remember { mutableStateOf(false) }
@@ -509,101 +1089,153 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
         }
     }
 
+    val liquidPlayer = isLiquidStyle()
     val useSurfaceView = engine.hdrSurface || (engine.isLive && android.os.Build.VERSION.SDK_INT >= 34)
     val controlsHaze: HazeState? = null
-    val playerBackdrop = remember { PlayerBackdropState() }
-    LaunchedEffect(engine.video?.id, engine.liveRoomId) { playerBackdrop.image = null }
-    val needBackdrop = (controls || gesture != null || compact) && !engine.pipPresentation
-    LaunchedEffect(needBackdrop, engine.playing, engine.fullScreen, compact, useSurfaceView) {
-        if (!needBackdrop) return@LaunchedEffect
-        val buffers = arrayOfNulls<Bitmap>(2)
-        val canvases = arrayOfNulls<android.graphics.Canvas>(2)
-        var f16Buffer: Bitmap? = null
-        val f16Paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
-        val loc = IntArray(2)
-        var copyThread: android.os.HandlerThread? = null
-        var copyHandler: android.os.Handler? = null
-        var idx = 0
+    val videoView = nativePlayerView?.videoSurfaceView
+    val externalBackdrop = LocalPlayerBackdrop.current
+    val playerBackdrop = externalBackdrop ?: remember(engine.video?.id, engine.liveRoomId, videoView) { PlayerBackdropState() }
+    val forceBackdrop = LocalForcePlayerBackdrop.current
+    val visibleGlass = (controls || gesture != null || compact || forceBackdrop) && !engine.pipPresentation
+    val captureGlass by produceState(false, visibleGlass, engine.pipPresentation) {
+        if (!visibleGlass && !engine.pipPresentation) delay(180)
+        value = visibleGlass
+    }
+    val pauseBackdrop by rememberUpdatedState(LocalPausePlayerBackdrop.current)
+    LaunchedEffect(playerBackdrop, videoView, captureGlass, compact) {
+        if (!captureGlass || videoView == null) return@LaunchedEffect
+        val copyThread = (videoView as? android.view.SurfaceView)?.let {
+            android.os.HandlerThread("PlayerPixelCopy").apply { start() }
+        }
+        val copyHandler = copyThread?.let { android.os.Handler(it.looper) }
+        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+        val smoothPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG).apply { alpha = 160 }
+        var raw: Bitmap? = null
+        var smoothed: Bitmap? = null
+        var smoothedCanvas: android.graphics.Canvas? = null
+        var hasSmoothed = false
+        var staging: Bitmap? = null
+        var hdrBuffer: Bitmap? = null
+        var composite: Bitmap? = null
+        var compositeCanvas: android.graphics.Canvas? = null
+        val location = IntArray(2)
+        var lastVideoTime = Long.MIN_VALUE
+        var lastAttemptedTime = Long.MIN_VALUE
+        var lastAttempt = 0L
+        var lastCaptureNs = 0L
+        var lastPublishNs = 0L
+        var lastStyle: DanmakuStyle? = null
         try {
             while (true) {
-                val videoView = nativePlayerView?.videoSurfaceView
-                if (videoView != null && videoView.width > 0 && videoView.height > 0) {
-                    val targetW = (videoView.width / 4).coerceIn(128, 320)
-                    val targetH = (videoView.height / 4).coerceIn(72, 180)
-                    var bmp = buffers[idx]
-                    if (bmp == null || bmp.width != targetW || bmp.height != targetH) {
-                        bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                        buffers[idx] = bmp
-                        canvases[idx] = android.graphics.Canvas(bmp)
-                    }
-                    val captured = when (videoView) {
-                        is TextureView -> {
-                            if (videoView.isAvailable) {
-                                videoView.getBitmap(bmp)
-                                true
-                            } else false
+                val gestureBusy = motion.dragging || abs(motion.offset) > 0.5f || dragging || engine.miniDragProgress > 0.001f
+                if ((pauseBackdrop || gestureBusy) && playerBackdrop.frame != null) {
+                    delay(24)
+                    continue
+                }
+                if (gestureBusy) {
+                    delay(24)
+                    continue
+                }
+                val frameTime = withFrameNanos { it }
+                val width = videoView.width
+                val height = videoView.height
+                if (!videoView.isAttachedToWindow || width <= 0 || height <= 0) continue
+                val w = (width / 5).coerceIn(96, 224)
+                val h = (height / 5).coerceIn(54, 126)
+                val texture = videoView as? TextureView
+                val videoTime = texture?.surfaceTexture?.timestamp ?: engine.backdropFrameTimeNs
+                val sizeChanged = raw?.width != w || raw?.height != h
+                val eligible = if (texture != null) {
+                    texture.isAvailable && (videoTime != 0L || engine.firstFrameReady)
+                } else videoTime > 0 && videoTime <= frameTime
+                // Real-time ~30fps video capture tracked by dedicated lastCaptureNs (never starved by danmaku updates!)
+                // combined with light temporal smoothing (alpha=160) to stay both live and flicker-free.
+                val cadenceReady = sizeChanged || !hasSmoothed || frameTime - lastCaptureNs >= 30_000_000L
+                val retryReady = videoTime != lastAttemptedTime || frameTime - lastAttempt >= 40_000_000L
+                var captured = false
+                if (eligible && cadenceReady && retryReady && (sizeChanged || videoTime != lastVideoTime)) {
+                    val sample = staging?.takeIf { it.width == w && it.height == h }
+                        ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { staging = it }
+                    lastAttempt = frameTime
+                    lastAttemptedTime = videoTime
+                    captured = when {
+                        texture?.isAvailable == true -> {
+                            sample.eraseColor(android.graphics.Color.TRANSPARENT)
+                            try {
+                                texture.getBitmap(sample)
+                                sample.getPixel(w / 2, h / 2) ushr 24 >= 240
+                            } catch (_: IllegalStateException) {
+                                false
+                            }
                         }
-                        is android.view.SurfaceView -> {
-                            val surf = videoView.holder?.surface
-                            if (surf != null && surf.isValid) {
-                                if (copyThread == null) {
-                                    copyThread = android.os.HandlerThread("PlayerPixelCopy").apply { start() }
-                                    copyHandler = android.os.Handler(copyThread.looper)
-                                }
-                                val handler = copyHandler
-                                if (handler != null) {
-                                    suspend fun requestCopy(dest: Bitmap): Boolean = withTimeoutOrNull(140L) {
-                                        suspendCancellableCoroutine<Boolean> { cont ->
-                                            runCatching {
-                                                android.view.PixelCopy.request(
-                                                    videoView,
-                                                    dest,
-                                                    { result -> if (cont.isActive) cont.resume(result == android.view.PixelCopy.SUCCESS) },
-                                                    handler
-                                                )
-                                            }.onFailure { if (cont.isActive) cont.resume(false) }
-                                        }
-                                    } == true
-
-                                    // 10-bit HDR (BT2020_PQ / HLG / YCbCr_P010) SurfaceViews copy reliably into RGBA_F16,
-                                    // then Canvas tone-maps cleanly into our ARGB_8888 backdrop buffer!
-                                    var f16 = f16Buffer
-                                    if (f16 == null || f16.width != targetW || f16.height != targetH) {
-                                        f16 = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGBA_F16)
-                                        f16Buffer = f16
-                                    }
-                                    if (requestCopy(f16)) {
-                                        canvases[idx]?.drawBitmap(f16, 0f, 0f, f16Paint)
-                                        true
-                                    } else {
-                                        requestCopy(bmp)
-                                    }
-                                } else false
-                            } else false
+                        videoView is android.view.SurfaceView && copyHandler != null && videoView.holder.surface.isValid -> {
+                            if (engine.hdrSurface) {
+                                val hdr = hdrBuffer?.takeIf { it.width == w && it.height == h }
+                                    ?: Bitmap.createBitmap(w, h, Bitmap.Config.RGBA_F16).also { hdrBuffer = it }
+                                if (copyVideoBackdrop(videoView, hdr, copyHandler)) {
+                                    android.graphics.Canvas(sample).drawBitmap(hdr, 0f, 0f, paint)
+                                    true
+                                } else copyVideoBackdrop(videoView, sample, copyHandler)
+                            } else copyVideoBackdrop(videoView, sample, copyHandler)
                         }
                         else -> false
                     }
                     if (captured) {
-                        videoView.getLocationInWindow(loc)
-                        val nextRect = Rect(loc[0].toFloat(), loc[1].toFloat(), (loc[0] + videoView.width).toFloat(), (loc[1] + videoView.height).toFloat())
-                        if (playerBackdrop.surfaceBounds != nextRect) playerBackdrop.surfaceBounds = nextRect
-                        if (engine.danmakuEnabled && !compact) {
-                            canvases[idx]?.let { canvas ->
-                                playerBackdrop.drawDanmaku?.invoke(
-                                    canvas,
-                                    loc[0].toFloat(),
-                                    loc[1].toFloat(),
-                                    targetW / videoView.width.toFloat(),
-                                    targetH / videoView.height.toFloat()
-                                )
+                        staging = raw
+                        raw = sample
+                        lastVideoTime = videoTime
+                        val smoothTarget = smoothed?.takeIf { it.width == w && it.height == h }
+                            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                                smoothed = it
+                                smoothedCanvas = android.graphics.Canvas(it)
+                                hasSmoothed = false
                             }
+                        val sc = checkNotNull(smoothedCanvas)
+                        if (!hasSmoothed || sizeChanged) {
+                            sc.drawBitmap(sample, 0f, 0f, paint)
+                            hasSmoothed = true
+                        } else {
+                            sc.drawBitmap(sample, 0f, 0f, smoothPaint)
                         }
-                        playerBackdrop.image = bmp.asImageBitmap()
-                        playerBackdrop.tick++
-                        idx = 1 - idx
+                        lastCaptureNs = frameTime
                     }
                 }
-                delay(if (engine.playing) 45L else 240L)
+                val image = smoothed?.takeIf { hasSmoothed } ?: raw ?: continue
+                videoView.getLocationInWindow(location)
+                val bounds = Rect(location[0].toFloat(), location[1].toFloat(),
+                    (location[0] + width).toFloat(), (location[1] + height).toFloat())
+                val drawDanmaku = playerBackdrop.drawDanmaku.takeIf {
+                    engine.danmakuEnabled && !compact && engine.visibleDanmaku.isNotEmpty()
+                }
+                val style = engine.danmakuStyle.takeIf { drawDanmaku != null }
+                val movingDanmaku = drawDanmaku != null && (engine.playing || engine.isLive) && (frameTime - lastPublishNs >= 33_000_000L)
+                val previous = playerBackdrop.frame
+                val drawNewImage = captured || previous == null || style != lastStyle || movingDanmaku ||
+                    (drawDanmaku != null && bounds != previous?.bounds)
+                if (drawNewImage) {
+                    val pixels = if (drawDanmaku != null) {
+                        val buffer = composite?.takeIf { it.width == image.width && it.height == image.height }
+                            ?: Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888).also {
+                                composite = it
+                                compositeCanvas = android.graphics.Canvas(it)
+                            }
+                        val canvas = checkNotNull(compositeCanvas)
+                        canvas.drawBitmap(image, 0f, 0f, paint)
+                        drawDanmaku(canvas, bounds.left, bounds.top, image.width / bounds.width, image.height / bounds.height)
+                        buffer
+                    } else image
+                    // RenderThread may still be drawing any previously published frame.
+                    val snapshot = pixels.copy(Bitmap.Config.ARGB_8888, false)
+                    if (snapshot != null) {
+                        playerBackdrop.frame = PlayerBackdropFrame(snapshot.asImageBitmap(), bounds)
+                        lastStyle = style
+                        lastPublishNs = frameTime
+                    }
+                } else if (previous != null && previous.bounds != bounds) {
+                    playerBackdrop.frame = previous.copy(bounds = bounds)
+                } else if (!engine.playing) {
+                    delay(48)
+                }
             }
         } finally {
             copyThread?.quitSafely()
@@ -613,13 +1245,26 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
     CompositionLocalProvider(LocalPlayerBackdrop provides playerBackdrop) {
     Box(
         modifier
-            .onGloballyPositioned { playerBounds = it.boundsInRoot() }
+            .onGloballyPositioned { coords ->
+                playerBounds = coords.boundsInRoot()
+                if (coords.isAttached) {
+                    playerBackdrop.playerWindowBounds = Rect(
+                        coords.localToWindow(androidx.compose.ui.geometry.Offset.Zero),
+                        coords.localToWindow(androidx.compose.ui.geometry.Offset(coords.size.width.toFloat(), coords.size.height.toFloat()))
+                    )
+                }
+            }
             .testTag("video_player")
             .semantics { contentDescription = "视频播放器" }
             .pointerInput(engine.inPip, compact, locked) {
                 if (engine.inPip) return@pointerInput
                 detectTapGestures(
-                    onTap = { if (compact) engine.restoreFromMini() else controls = !controls },
+                    onTap = {
+                        when {
+                            compact -> engine.restoreFromMini()
+                            else -> controls = !controls
+                        }
+                    },
                     onDoubleTap = { point ->
                         if (compact) { engine.restoreFromMini(); return@detectTapGestures }
                         if (locked) { controls = true; feedback("已锁定"); return@detectTapGestures }
@@ -777,7 +1422,7 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
             // Mini-player Liquid Glass controls
             AnimatedVisibility(visible = compact && !engine.pipPresentation, enter = fadeIn(tween(170)), exit = ExitTransition.None, modifier = Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxSize().testTag("mini_player_controls")) {
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .24f), Color.Transparent, Color.Black.copy(alpha = .20f)))))
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = if (liquidPlayer) 0.12f else 0.24f), Color.Transparent, Color.Black.copy(alpha = if (liquidPlayer) 0.10f else 0.20f)))))
                     PlayerLiquidCircleButton(
                         onClick = engine::restoreFromMini,
                         haze = controlsHaze,
@@ -818,20 +1463,18 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                 exit = if (engine.pipPresentation || compact) ExitTransition.None else fadeOut(tween(160)),
                 modifier = Modifier.fillMaxSize().testTag("player_controls")
             ) {
-                val controlsBlur = blurTransitionModifier(maxBlur = 5.dp, enterDurationMs = 170, exitDurationMs = 140)
-                Box(Modifier.fillMaxSize().then(controlsBlur)) {
+                Box(Modifier.fillMaxSize()) {
                     AnimatedVisibility(
                         visible = !locked,
                         enter = fadeIn(tween(190, easing = FastOutSlowInEasing)),
                         exit = fadeOut(tween(160, easing = FastOutSlowInEasing)),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        val unlockedBlur = blurTransitionModifier(maxBlur = 5.dp, enterDurationMs = 190, exitDurationMs = 150)
-                        Box(Modifier.fillMaxSize().then(unlockedBlur)) {
+                        Box(Modifier.fillMaxSize()) {
                             Box(
                                 Modifier
                                     .fillMaxSize()
-                                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .32f), Color.Transparent, Color.Black.copy(alpha = .48f))))
+                                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = if (liquidPlayer) 0.12f else 0.32f), Color.Transparent, Color.Black.copy(alpha = if (liquidPlayer) 0.24f else 0.48f))))
                             )
 
                             // Fullscreen top Liquid Glass back + title capsule
@@ -904,14 +1547,19 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                             }
                         }
 
+                        // Keep the inline quality trigger clear of the three right-side controls.
+                        val controlsInset = 12.dp
+                        val controlSize = 34.dp
+                        val controlGap = 6.dp
+                        val bottomInset = if (engine.fullScreen) 10.dp else 4.dp
                         // Bottom Liquid Glass controls + seekbar
                         Column(
                             Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
                                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                                .padding(horizontal = 12.dp)
-                                .padding(bottom = if (engine.fullScreen) 10.dp else 4.dp)
+                                .padding(horizontal = controlsInset)
+                                .padding(bottom = bottomInset)
                         ) {
                             Row(
                                 Modifier.fillMaxWidth(),
@@ -932,27 +1580,13 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(controlGap)
                                 ) {
-                                    val qualityText = if (engine.isLive) {
-                                        liveQualityLabel(engine.quality)
-                                    } else {
-                                        (if (engine.actualQuality == 126 && !engine.dolbyVisionSupported) "杜比兼容" else if (engine.quality == 0) "自动" else qualityLabel(engine.quality)) +
-                                            (if (engine.hdrPlaying) " · HDR" else "")
-                                    }
-                                    PlayerLiquidPill(
-                                        haze = controlsHaze,
-                                        onClick = quality,
-                                        height = 32.dp,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp)
-                                    ) {
-                                        Text(qualityText, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                    }
                                     PlayerLiquidCircleButton(
                                         onClick = engine::toggleDanmaku,
                                         haze = controlsHaze,
                                         highlighted = false,
-                                        size = 34.dp
+                                        size = controlSize
                                     ) {
                                         InterfaceIcon(
                                             if (engine.danmakuEnabled) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff,
@@ -964,14 +1598,14 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                                     PlayerLiquidCircleButton(
                                         onClick = { activity?.enterPip() },
                                         haze = controlsHaze,
-                                        size = 34.dp
+                                        size = controlSize
                                     ) {
                                         InterfaceIcon(Icons.Rounded.PictureInPictureAlt, "画中画", tint = Color.White, modifier = Modifier.size(17.dp))
                                     }
                                     PlayerLiquidCircleButton(
                                         onClick = { engine.updateFullScreen(!engine.fullScreen) },
                                         haze = controlsHaze,
-                                        size = 34.dp
+                                        size = controlSize
                                     ) {
                                         InterfaceIcon(
                                             if (engine.fullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,

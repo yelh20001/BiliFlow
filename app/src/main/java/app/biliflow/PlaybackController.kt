@@ -128,10 +128,14 @@ class PlaybackController(context: Context, private val api: BiliApi, private val
     private var lastLiveRecovery = 0L
     private var compatibilityCodec = false
     private var usingEfficientCodec = false
+    @Volatile internal var backdropFrameTimeNs = 0L
+        private set
+
     init {
         PlaybackRegistry.current = this
         // DASH manifests may omit ColorInfo. Read the decoded sample format as well.
-        player.setVideoFrameMetadataListener { _, _, format, _ ->
+        player.setVideoFrameMetadataListener { _, releaseTimeNs, format, _ ->
+            backdropFrameTimeNs = releaseTimeNs
             val hdr = format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_ST2084 || format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_HLG
             if (hdr != hdrPlaying) {
                 val generation = epoch

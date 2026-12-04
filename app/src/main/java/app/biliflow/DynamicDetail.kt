@@ -119,9 +119,10 @@ suspend fun BiliApi.dynamicDocument(id: String): DynamicDocument {
     }
     val detailHaze = remember { HazeState() }
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 76.dp
-    Box(Modifier.fillMaxSize().testTag("native_dynamic_detail")) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("native_dynamic_detail"), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             Modifier
+                .widthIn(max = 760.dp)
                 .fillMaxSize()
                 .hazeSource(detailHaze)
                 .background(MaterialTheme.colorScheme.background)

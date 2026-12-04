@@ -48,14 +48,17 @@ class PlayerMotion(private val scope: CoroutineScope) {
 
 val LocalPlayerGestureBlur = staticCompositionLocalOf<() -> Float> { { 0f } }
 val LocalPlayerGestureActive = staticCompositionLocalOf { false }
+val LocalDetailTopInset = compositionLocalOf { 0.dp }
 
 /** The PlayerView stays at one composition location across drag, rotation and PiP. */
 @Composable fun PlaybackFrame(
     engine: PlaybackController,
     onBack: () -> Unit,
-    quality: () -> Unit,
     active: Boolean = true,
     poster: Video? = null,
+    overlayDetails: Boolean = false,
+    toolbarBelowPlayer: Boolean = false,
+    topBackdrop: (@Composable () -> Unit)? = null,
     toolbar: @Composable () -> Unit,
     details: @Composable () -> Unit
 ) {
@@ -97,6 +100,22 @@ val LocalPlayerGestureActive = staticCompositionLocalOf { false }
         ) {
             val animatedToolbarState = animateDpAsState(if (immersive || compact) 0.dp else 64.dp, spring(stiffness = 420f), label = "player toolbar")
             val wide = !immersive && !compact && useSideBySidePlayer(maxWidth.value.toInt(), maxHeight.value.toInt())
+            val swapped = toolbarBelowPlayer && !wide
+            val darkStatusBar = active && swapped && !immersive && !compact && !hideChrome
+            val frameView = androidx.compose.ui.platform.LocalView.current
+            val restoreLightIcons = !isDarkSurface()
+            DisposableEffect(darkStatusBar, restoreLightIcons) {
+                val window = (frameView.context as? android.app.Activity)?.window
+                if (window != null && darkStatusBar) {
+                    androidx.core.view.WindowInsetsControllerCompat(window, frameView).isAppearanceLightStatusBars = false
+                }
+                onDispose {
+                    if (window != null && darkStatusBar) {
+                        androidx.core.view.WindowInsetsControllerCompat(window, frameView).isAppearanceLightStatusBars = restoreLightIcons
+                    }
+                }
+            }
+            val passThrough = overlayDetails && !wide
             val playerWidth = if (wide) maxWidth * .62f else maxWidth
             val targetAvailHeight = if (immersive || compact) maxHeight else (maxHeight - statusBarTop - navBarBottom).coerceAtLeast(0.dp)
             val targetToolbarHeight = if (immersive || compact) 0.dp else 64.dp
@@ -105,17 +124,21 @@ val LocalPlayerGestureActive = staticCompositionLocalOf { false }
                 wide -> (targetAvailHeight - targetToolbarHeight).coerceAtLeast(0.dp)
                 else -> (playerWidth * 9f / 16f).coerceAtMost((targetAvailHeight - targetToolbarHeight).coerceAtLeast(0.dp))
             }
+            val restAvailHeight = (maxHeight - statusBarTop - navBarBottom).coerceAtLeast(0.dp)
+            val restPlayerHeight = if (wide) (restAvailHeight - 64.dp).coerceAtLeast(0.dp)
+                else (playerWidth * 9f / 16f).coerceAtMost((restAvailHeight - 64.dp).coerceAtLeast(0.dp))
+            val detailTopInset = if (passThrough) statusBarTop + 64.dp + restPlayerHeight else 0.dp
             val heightState = animateDpAsState(target, if (compact) tween(320, easing = FastOutSlowInEasing) else spring(dampingRatio = .95f, stiffness = 420f), label = "player viewport")
             // Keep details at a stable rest height during fullscreen animations so
             // LazyColumn and hazeSource never re-measure or reallocate textures per frame.
             val lastDetailsSize = remember { arrayOf(IntSize(1, 1)) }
             val playerModifier = Modifier.fillMaxSize().zIndex(1f)
                 .onGloballyPositioned { if (active && !immersive) coverTransition?.reportPlayer(poster?.id, it.boundsInRoot()) }
+            CompositionLocalProvider(LocalDetailTopInset provides detailTopInset) {
             Layout(
                 content = {
                     Box(
                         Modifier
-                            .clipToBounds()
                             .graphicsLayer {
                                 val fade = (abs(motion.offset) / 480f).coerceIn(0f, .55f)
                                 val miniFade = (1f - engine.miniDragProgress * 1.35f).coerceIn(0f, 1f)
@@ -123,7 +146,7 @@ val LocalPlayerGestureActive = staticCompositionLocalOf { false }
                             }
                     ) { toolbar() }
                     Box {
-                        if (active) PlayerSurface(engine, playerModifier, onBack, quality, motion)
+                        if (active) PlayerSurface(engine, playerModifier, onBack, motion)
                         else poster?.let { Cover(it.cover, it.title, playerModifier, crossfade = false) }
                     }
                     Box(
@@ -135,6 +158,23 @@ val LocalPlayerGestureActive = staticCompositionLocalOf { false }
                             }
                             .clipToBounds()
                     ) { details() }
+                    Box(
+                        Modifier
+                            .graphicsLayer {
+                                val fade = (abs(motion.offset) / 480f).coerceIn(0f, .55f)
+                                val miniFade = (1f - engine.miniDragProgress * 1.35f).coerceIn(0f, 1f)
+                                alpha = if (hideChrome) 0f else (1f - fade) * miniFade
+                            }
+                    ) { topBackdrop?.invoke() }
+                    Box(
+                        Modifier
+                            .graphicsLayer {
+                                val fade = (abs(motion.offset) / 480f).coerceIn(0f, .55f)
+                                val miniFade = (1f - engine.miniDragProgress * 1.35f).coerceIn(0f, 1f)
+                                alpha = if (hideChrome) 0f else (1f - fade) * miniFade
+                            }
+                            .background(Color.Black)
+                    )
                 },
                 modifier = Modifier.fillMaxSize().clipToBounds()
             ) { children, constraints ->
@@ -157,17 +197,34 @@ val LocalPlayerGestureActive = staticCompositionLocalOf { false }
                 val detailSize = when {
                     hidden || immersive -> lastDetailsSize[0]
                     wide -> IntSize((w - pw).coerceAtLeast(1), contentH)
+                    passThrough -> IntSize(w.coerceAtLeast(1), (h - restBottomPad).coerceAtLeast(1))
                     else -> IntSize(w.coerceAtLeast(1), (restContentH - restPh).coerceAtLeast(1))
                 }
                 if (!hidden && !immersive && detailSize.width > 1 && detailSize.height > 1) lastDetailsSize[0] = detailSize
                 val toolbarPlaceable = children[0].measure(Constraints.fixed(w, toolbarPx))
                 val playerPlaceable = children[1].measure(Constraints.fixed(pw, ph))
                 val detailPlaceable = children[2].measure(Constraints.fixed(detailSize.width.coerceAtLeast(1), detailSize.height.coerceAtLeast(1)))
+                val backdropVisibleH = if (toolbarPx > 0 && !swapped) (topPad + toolbarPx).coerceIn(0, h) else 0
+                // Extra 28dp capture cushion below toolbar so the Gaussian blur kernel never clamps/flickers at the bottom boundary
+                val backdropCaptureH = if (backdropVisibleH > 0) (backdropVisibleH + 28.dp.roundToPx()).coerceIn(0, h) else 0
+                val backdropPlaceable = children[3].measure(Constraints.fixed(w, backdropCaptureH))
+                val statusBgH = if (swapped && !immersive && !compact && !hideChrome) topPad else 0
+                val statusBgPlaceable = children[4].measure(Constraints.fixed(w, statusBgH))
                 layout(w, h) {
-                    if (toolbarPx > 0) toolbarPlaceable.placeRelative(0, topPad)
-                    if (!hidden) detailPlaceable.placeRelative(if (wide) pw else 0, topPad + toolbarPx + if (wide) 0 else ph)
-                    playerPlaceable.placeRelative(0, topPad + toolbarPx)
+                    if (!hidden) {
+                        val detailY = when {
+                            wide -> topPad + toolbarPx
+                            passThrough -> 0
+                            else -> topPad + toolbarPx + ph
+                        }
+                        detailPlaceable.placeRelative(if (wide) pw else 0, detailY, zIndex = 0f)
+                    }
+                    if (backdropCaptureH > 0) backdropPlaceable.placeRelative(0, 0, zIndex = 1f)
+                    playerPlaceable.placeRelative(0, if (swapped) topPad else topPad + toolbarPx, zIndex = 2f)
+                    if (statusBgH > 0) statusBgPlaceable.placeRelative(0, 0, zIndex = 3f)
+                    if (toolbarPx > 0) toolbarPlaceable.placeRelative(0, if (swapped) topPad + ph else topPad, zIndex = 3f)
                 }
+            }
             }
         }
     }

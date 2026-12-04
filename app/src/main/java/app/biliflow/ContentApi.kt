@@ -40,9 +40,12 @@ private fun webUrl(path: String, params: Map<String, String> = emptyMap()): Stri
     return url.build().toString()
 }
 internal suspend fun BiliApi.get(path: String, params: Map<String, String> = emptyMap()) = request(webUrl(path, params)).getJSONObject("data")
-internal suspend fun BiliApi.post(path: String, params: Map<String, String>, allowedCodes: Set<Int> = emptySet()) {
+internal suspend fun BiliApi.postData(path: String, params: Map<String, String>, allowedCodes: Set<Int> = emptySet()): JSONObject {
     val body = (params + ("csrf" to csrf())).entries.joinToString("&") { URLEncoder.encode(it.key, "UTF-8") + "=" + URLEncoder.encode(it.value, "UTF-8") }
-    request(webUrl(path), body = body, allowedCodes = allowedCodes)
+    return request(webUrl(path), body = body, allowedCodes = allowedCodes)
+}
+internal suspend fun BiliApi.post(path: String, params: Map<String, String>, allowedCodes: Set<Int> = emptySet()) {
+    postData(path, params, allowedCodes)
 }
 suspend fun BiliApi.streams(id: String, cid: Long, quality: Int): PlayStreams {
     val data = get("/x/player/playurl", mapOf("bvid" to id, "cid" to "$cid", "qn" to (if (quality == 0) "127" else "$quality"),
@@ -99,6 +102,106 @@ suspend fun BiliApi.comments(aid: Long, page: Int, root: Long? = null): CommentP
     val pinned = if (root == null && page == 1) data.optJSONArray("top_replies")?.objects()?.map(::parseComment).orEmpty() else emptyList()
     val count = data.optJSONObject("page")?.optInt("count") ?: data.optJSONObject("cursor")?.optInt("all_count") ?: regular.size
     return CommentPage((pinned + regular).distinctBy { it.id }, regular.size >= 20 && page * 20 < count, count)
+}
+
+@Immutable
+data class PostedComment(val comment: Comment, val toast: String)
+
+fun formatReplyMessage(rawText: String, replyToName: String?, isSubReply: Boolean): String {
+    val trimmed = rawText.trim()
+    if (!isSubReply || replyToName.isNullOrBlank()) return trimmed
+    return if (extractReplyTargetName(trimmed) == replyToName) trimmed else "回复 @$replyToName :$trimmed"
+}
+
+fun parsePostedComment(
+    data: JSONObject,
+    fallbackMessage: String,
+    fallbackAccount: Account? = null,
+    root: Long = 0L,
+    parent: Long = 0L,
+    nowSec: Long = System.currentTimeMillis() / 1000
+): PostedComment {
+    if (data.optBoolean("need_captcha")) error("需要完成安全验证，请稍后再试")
+    val resolvedRoot = data.optLong("root").takeIf { it > 0L } ?: root
+    val resolvedParent = data.optLong("parent").takeIf { it > 0L } ?: if (parent > 0L) parent else resolvedRoot
+    val resolvedDialog = data.optLong("dialog")
+    val parsed = data.optJSONObject("reply")?.let { parseComment(it, includePreview = false) }
+    val comment = if (parsed != null && parsed.id > 0L) {
+        parsed.copy(
+            name = parsed.name.ifBlank { fallbackAccount?.name ?: "我" },
+            avatar = parsed.avatar.ifBlank { fallbackAccount?.avatar.orEmpty() },
+            text = parsed.text.ifBlank { fallbackMessage },
+            time = parsed.time.takeIf { it > 0L } ?: nowSec,
+            root = parsed.root.takeIf { it > 0L } ?: resolvedRoot,
+            parent = parsed.parent.takeIf { it > 0L } ?: resolvedParent,
+            dialog = parsed.dialog.takeIf { it > 0L } ?: resolvedDialog
+        )
+    } else {
+        val rpid = data.optLong("rpid").takeIf { it > 0L } ?: -System.nanoTime()
+        Comment(
+            id = rpid,
+            name = fallbackAccount?.name ?: "我",
+            avatar = fallbackAccount?.avatar.orEmpty(),
+            text = fallbackMessage,
+            likes = 0L,
+            time = nowSec,
+            replies = 0,
+            parent = resolvedParent,
+            root = resolvedRoot,
+            dialog = resolvedDialog
+        )
+    }
+    val toast = data.optString("success_toast").ifBlank { if (resolvedRoot > 0L) "回复已发送" else "评论已发送" }
+    return PostedComment(comment, toast)
+}
+
+@Immutable
+data class MentionCandidate(
+    val id: Long,
+    val name: String,
+    val avatar: String = "",
+    val tag: String = ""
+)
+
+suspend fun BiliApi.mutualFriends(page: Int = 1): List<MentionCandidate> {
+    val data = get("/x/relation/friends", mapOf("pn" to "$page", "ps" to "50"))
+    return data.optJSONArray("list")?.objects().orEmpty().mapNotNull { item ->
+        val name = item.optString("uname").trim()
+        if (name.isBlank()) null
+        else MentionCandidate(
+            id = item.optLong("mid"),
+            name = name,
+            avatar = secureUrl(item.optString("face")),
+            tag = "好友"
+        )
+    }.distinctBy { it.name }
+}
+
+suspend fun BiliApi.addComment(
+    aid: Long,
+    message: String,
+    root: Long = 0L,
+    parent: Long = 0L,
+    account: Account? = null
+): PostedComment {
+    val trimmed = message.trim()
+    require(aid > 0L) { "视频信息尚未加载完成" }
+    require(trimmed.isNotEmpty()) { "评论内容不能为空" }
+    require(trimmed.length <= 1000) { "评论字数不能超过 1000 字" }
+    runCatching { ensureBrowserIdentity() }
+    val params = linkedMapOf(
+        "type" to "1",
+        "oid" to "$aid",
+        "message" to trimmed,
+        "plat" to "1"
+    )
+    if (root > 0L) {
+        params["root"] = "$root"
+        params["parent"] = "${if (parent > 0L) parent else root}"
+    }
+    val response = postData("/x/v2/reply/add", params)
+    val data = response.optJSONObject("data") ?: JSONObject()
+    return parsePostedComment(data, trimmed, account, root, parent)
 }
 
 fun parseDynamic(item: JSONObject, includeOriginal: Boolean = true): DynamicPost {

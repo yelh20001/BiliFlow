@@ -46,9 +46,21 @@ suspend fun BiliApi.relatedVideos(id: String): List<Video> {
 }
 @Composable fun AutoRevealRelated(list: LazyListState, state: RelatedVideosState) {
     LaunchedEffect(list, state) {
-        snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) to list.layoutInfo.totalItemsCount }
+        snapshotFlow {
+            val first = list.firstVisibleItemIndex
+            val canForward = list.canScrollForward
+            val scrolling = list.isScrollInProgress
+            val visibleCount = state.videos.size
+            @Suppress("UNUSED_EXPRESSION")
+            first + visibleCount + if (scrolling) 1 else 0
+            val info = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { list.layoutInfo }
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            Triple(last, info.totalItemsCount, canForward)
+        }
             .distinctUntilChanged()
-            .collect { (last, total) -> if (total > 0 && last >= total - 3) state.revealMore() }
+            .collect { (last, total, canForward) ->
+                if (total > 0 && last >= 0 && (last >= total - 3 || !canForward)) state.revealMore()
+            }
     }
 }
 fun LazyListScope.relatedItems(state: RelatedVideosState, open: (Video) -> Unit) {
@@ -62,7 +74,7 @@ fun LazyListScope.relatedItems(state: RelatedVideosState, open: (Video) -> Unit)
     items(count = visibleCount, key = { "related_${state.videos[it].id}" }, contentType = { "related_video" }) { index ->
         val value = state.videos[index]
         val openItem = remember(value.id, open) { { open(value) } }
-        Box(Modifier.padding(vertical = 8.dp)) { VideoCard(value, openItem) }
+        VideoCard(value, openItem, modifier = if (isLiquidStyle()) Modifier else Modifier.padding(vertical = 8.dp))
     }
     if (state.loading) item("related_loading", contentType = "related_loading") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(20.dp)) }
     state.error?.let { message -> item("related_error", contentType = "related_error") { ErrorCard(message, state::load) } }

@@ -14,11 +14,14 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,20 +30,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
+
+@Immutable
+data class ReplyTarget(val root: Comment, val target: Comment) {
+    val isSubReply: Boolean get() = target.id != root.id
+    val targetName: String get() = target.name
+    val previewText: String get() = stripReplyPrefix(target.text, extractReplyTargetName(target.text))
+}
 
 @Immutable data class CommentsSnapshot(val items: List<Comment> = emptyList(), val page: Int = 0, val count: Int = 0, val more: Boolean = true, val refreshCount: Int = 0)
 @Stable class CommentsState(private val scope: CoroutineScope, initial: CommentsSnapshot = CommentsSnapshot(), private val fetch: suspend (Int) -> CommentPage) {
@@ -52,10 +66,49 @@ import kotlinx.coroutines.flow.distinctUntilChanged
     var more by mutableStateOf(initial.more); private set
     var error by mutableStateOf<String?>(null); private set
     var refreshCount by mutableIntStateOf(initial.refreshCount); private set
+    private val localPrepended = mutableListOf<Comment>()
+    private val localAppended = mutableListOf<Comment>()
     private var job: Job? = null
     private var generation = 0
     fun snapshot() = CommentsSnapshot(items, page, count, more, refreshCount)
     fun pause() { job?.cancel(); ++generation; loading = false; refreshing = false }
+    fun prepend(comment: Comment) {
+        val existed = items.any { it.id == comment.id }
+        localPrepended.removeAll { it.id == comment.id }
+        localPrepended.add(0, comment)
+        items = (listOf(comment) + items).distinctBy { it.id }
+        if (!existed) count = (count + 1).coerceAtLeast(items.size)
+        error = null
+    }
+    fun append(comment: Comment) {
+        val existed = items.any { it.id == comment.id }
+        localAppended.removeAll { it.id == comment.id }
+        localAppended.add(comment)
+        items = (items + comment).distinctBy { it.id }
+        if (!existed) count = (count + 1).coerceAtLeast(items.size)
+        error = null
+    }
+    fun recordReply(rootId: Long, reply: Comment) {
+        var updated = false
+        items = items.map { item ->
+            if (item.id == rootId) {
+                updated = true
+                val preview = if (item.preview.any { it.id == reply.id } || item.preview.size >= 2) item.preview
+                else item.preview + reply
+                item.copy(replies = item.replies + 1, preview = preview)
+            } else item
+        }
+        if (updated) {
+            for (i in localPrepended.indices) {
+                val item = localPrepended[i]
+                if (item.id == rootId) {
+                    val preview = if (item.preview.any { it.id == reply.id } || item.preview.size >= 2) item.preview
+                    else item.preview + reply
+                    localPrepended[i] = item.copy(replies = item.replies + 1, preview = preview)
+                }
+            }
+        }
+    }
     fun load(refresh: Boolean = false) {
         if (!refresh && (loading || !more)) return
         job?.cancel(); val version = ++generation
@@ -65,8 +118,20 @@ import kotlinx.coroutines.flow.distinctUntilChanged
             try {
                 val result = fetch(next)
                 if (version == generation) {
-                    items = ((if (refresh) emptyList() else items) + result.items).distinctBy { it.id }
-                    page = next; count = result.count; more = result.more
+                    val serverIds = result.items.mapTo(HashSet()) { it.id }
+                    if (refresh) {
+                        localPrepended.removeAll { it.id in serverIds }
+                        localAppended.removeAll { it.id in serverIds }
+                    }
+                    val merged = buildList {
+                        if (refresh) addAll(localPrepended) else addAll(items)
+                        addAll(result.items)
+                        if (refresh) addAll(localAppended)
+                    }.distinctBy { it.id }
+                    items = merged
+                    page = next
+                    count = maxOf(result.count, merged.size)
+                    more = result.more
                     if (refresh) refreshCount++
                 }
             } catch (e: CancellationException) { throw e }
@@ -214,6 +279,21 @@ class InlineRepliesStore(
         return next
     }
 
+    fun expandAndAddReply(root: Comment, reply: Comment) {
+        expandedMap[root.id] = true
+        val hadExistingReplies = root.replies > 0
+        val state = states.getOrPut(root.id) {
+            CommentsState(
+                scope = scope,
+                initial = if (!hadExistingReplies) CommentsSnapshot(more = false) else CommentsSnapshot()
+            ) { page -> fetch(root.id, page) }
+        }
+        state.append(reply)
+        if (hadExistingReplies && state.page == 0 && !state.loading) {
+            state.load(true)
+        }
+    }
+
     fun clear() {
         states.values.forEach { it.pause() }
         states.clear()
@@ -239,10 +319,26 @@ class InlineRepliesStore(
 
 @Composable fun AutoLoadComments(list: LazyListState, state: CommentsState) {
     LaunchedEffect(list, state) {
-        snapshotFlow { Triple(list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1, list.layoutInfo.totalItemsCount, state.loading) }
-            .distinctUntilChanged().collect { (last, total, loading) ->
-                if (!loading && state.page > 0 && total > 0 && last >= total - 4 && state.error == null) state.load()
-            }
+        snapshotFlow {
+            val first = list.firstVisibleItemIndex
+            val canForward = list.canScrollForward
+            val scrolling = list.isScrollInProgress
+            val itemCount = state.items.size
+            val page = state.page
+            val loading = state.loading
+            val more = state.more
+            val hasError = state.error != null
+            @Suppress("UNUSED_EXPRESSION")
+            first + itemCount + if (scrolling) 1 else 0
+            val info = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { list.layoutInfo }
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val total = info.totalItemsCount
+            val shouldLoad = !loading && page > 0 && more && !hasError &&
+                total > 0 && last >= 0 && (last >= total - 4 || !canForward)
+            if (shouldLoad) page to itemCount else null
+        }.distinctUntilChanged().collect { trigger ->
+            if (trigger != null) state.load()
+        }
     }
 }
 
@@ -251,11 +347,13 @@ fun LazyListScope.commentItems(
     showHeader: Boolean = true,
     inlineReplies: InlineRepliesStore? = null,
     onToggleReplies: ((Comment) -> Unit)? = null,
+    onReply: ((ReplyTarget) -> Unit)? = null,
+    activeReplyTargetId: Long? = null,
     onRefresh: (() -> Unit)? = null
 ) {
     if (showHeader) item("comments_header", contentType = "comments_header") {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp).testTag("comments_page_${state.page}_count_${state.items.size}_refresh_${state.refreshCount}"), verticalAlignment = Alignment.CenterVertically) {
-            Text("评论 · ${state.count}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(if (isLiquidStyle()) "全部评论" else "评论 · ${state.count}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             IconButton(onClick = { (onRefresh ?: { state.load(true) }).invoke() }, enabled = !state.loading) { SpinningRefreshIcon(state.loading, "刷新评论") }
         }
     }
@@ -274,7 +372,9 @@ fun LazyListScope.commentItems(
             root = value,
             expanded = expanded,
             replyState = replyState,
-            onToggleReplies = toggleAction
+            onToggleReplies = toggleAction,
+            onReply = onReply,
+            activeReplyTargetId = activeReplyTargetId
         )
     }
     if (state.loading) item("comments_loading", contentType = "comments_loading") { LinearProgressIndicator(Modifier.fillMaxWidth().padding(20.dp)) }
@@ -289,79 +389,153 @@ fun LazyListScope.commentItems(
     expanded: Boolean,
     replyState: CommentsState?,
     onToggleReplies: (() -> Unit)?,
+    onReply: ((ReplyTarget) -> Unit)? = null,
+    activeReplyTargetId: Long? = null,
     modifier: Modifier = Modifier
 ) {
-    val rawExpandProgress by animateFloatAsState(
-        targetValue = if (expanded) 1f else 0f,
-        animationSpec = spring(dampingRatio = 1f, stiffness = 380f),
-        label = "comment thread expand progress"
-    )
-    val expandProgress = rawExpandProgress.coerceIn(0f, 1f)
-    // Keep outerMargin + innerPadding == 20.dp so root avatar & text never shift horizontally!
-    val outerHorizontal = (10f * expandProgress).dp
-    val innerHorizontal = (20f - 10f * expandProgress).dp
-    val outerVertical = (6f * expandProgress).dp
-    val cornerRadius = (22f * expandProgress).dp
+    val liquid = isLiquidStyle()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    val maxCollapseBlurPx = with(density) { 10.dp.toPx() }
+    // Lazily mount expand animation & AnimatedVisibility ONLY once a thread is actually expanded
+    // (eliminates 1 LaunchedEffect + 1 Transition per scrolling collapsed comment row),
+    // while initializing Animatable(0f) & MutableTransitionState(false) so the VERY FIRST expand plays full spring animation!
+    var everExpanded by remember(root.id) { mutableStateOf(expanded) }
+    if (expanded) everExpanded = true
+    val expandAnim = if (everExpanded) {
+        val anim = remember(root.id) { androidx.compose.animation.core.Animatable(0f) }
+        LaunchedEffect(root.id, expanded) {
+            anim.animateTo(
+                targetValue = if (expanded) 1f else 0f,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 380f)
+            )
+        }
+        anim
+    } else null
+    val expandProgressProvider: () -> Float = { expandAnim?.value ?: 0f }
+    // Constant horizontal geometry (10dp outer + 10dp inner == 20dp) eliminates per-frame relayout
+    // of the root comment and every nested reply row during expand/collapse!
+    val outerHorizontal = 10.dp
+    val innerHorizontal = 10.dp
     val targetBg = MaterialTheme.colorScheme.surfaceContainerLow
-    val containerColor = targetBg.copy(alpha = targetBg.alpha * expandProgress)
-    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = (0.28f * expandProgress).coerceIn(0f, 1f))
-    val shape = RoundedCornerShape(cornerRadius)
+    val targetBorder = MaterialTheme.colorScheme.outlineVariant
+    val replyToRoot: (() -> Unit)? = remember(root, onReply) {
+        onReply?.let { cb -> { cb(ReplyTarget(root = root, target = root)) } }
+    }
 
     Column(modifier.fillMaxWidth()) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = outerHorizontal, vertical = outerVertical)
-                .clip(shape)
-                .background(containerColor, shape)
-                .then(if (expandProgress > 0.02f) Modifier.border(0.6.dp, borderColor, shape) else Modifier)
+                .padding(horizontal = outerHorizontal, vertical = 2.dp)
+                .then(
+                    if (everExpanded) {
+                        Modifier.drawBehind {
+                            val p = expandProgressProvider().coerceIn(0f, 1f)
+                            if (p > 0.01f) {
+                                val r = 22.dp.toPx() * kotlin.math.sqrt(p)
+                                val cr = CornerRadius(r, r)
+                                drawRoundRect(
+                                    color = targetBg.copy(alpha = targetBg.alpha * p),
+                                    cornerRadius = cr
+                                )
+                                drawRoundRect(
+                                    color = if (liquid) Color.White.copy(alpha = 0.14f * p) else targetBorder.copy(alpha = 0.28f * p),
+                                    cornerRadius = cr,
+                                    style = Stroke(width = 0.65.dp.toPx())
+                                )
+                            }
+                        }
+                    } else Modifier
+                )
         ) {
             CommentRow(
                 comment = root,
                 onReplies = onToggleReplies,
+                onReply = replyToRoot,
+                highlighted = activeReplyTargetId == root.id,
                 showPreview = true,
                 expanded = expanded,
-                expandProgress = expandProgress,
+                expandProgressProvider = expandProgressProvider,
                 horizontalPadding = innerHorizontal
             )
 
+            if (everExpanded) {
+            val visibleState = remember(root.id) {
+                androidx.compose.animation.core.MutableTransitionState(false)
+            }
+            visibleState.targetState = expanded
             AnimatedVisibility(
-                visible = expanded,
+                visibleState = visibleState,
                 enter = expandVertically(
-                    animationSpec = spring(dampingRatio = 1f, stiffness = 360f),
-                    expandFrom = Alignment.Top
-                ) + fadeIn(tween(220, easing = FastOutSlowInEasing)),
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f),
+                    expandFrom = Alignment.Top,
+                    clip = false
+                ) + fadeIn(tween(200, easing = FastOutSlowInEasing)),
                 exit = shrinkVertically(
-                    animationSpec = spring(dampingRatio = 1f, stiffness = 420f),
-                    shrinkTowards = Alignment.Top
-                ) + fadeOut(tween(170, easing = FastOutSlowInEasing))
+                    animationSpec = spring(dampingRatio = 0.96f, stiffness = 430f),
+                    shrinkTowards = Alignment.Top,
+                    clip = false
+                ) + fadeOut(tween(180, easing = FastOutSlowInEasing))
             ) {
-                val blurMod = blurTransitionModifier(
-                    maxBlur = 8.dp,
-                    enterDurationMs = 250,
-                    exitDurationMs = 170,
-                    edgeTreatment = BlurredEdgeTreatment.Rectangle
-                )
-                val rawReplies = remember(replyState?.items, root.preview) {
-                    val loaded = replyState?.items.orEmpty()
-                    if (loaded.isNotEmpty()) loaded else root.preview
+                val loadedReplies = replyState?.items.orEmpty()
+                val rawReplies = remember(loadedReplies, root.preview) {
+                    if (loadedReplies.isNotEmpty()) loadedReplies else root.preview
                 }
-                val threaded = remember(root.id, rawReplies) {
-                    buildReplyTree(root, rawReplies, maxDepth = 3)
+                val threaded by produceState(
+                    initialValue = remember(root.id) { buildReplyTree(root, root.preview, maxDepth = 3) },
+                    key1 = root.id,
+                    key2 = rawReplies
+                ) {
+                    value = if (rawReplies.size <= 6) {
+                        buildReplyTree(root, rawReplies, maxDepth = 3)
+                    } else {
+                        withContext(Dispatchers.Default) {
+                            buildReplyTree(root, rawReplies, maxDepth = 3)
+                        }
+                    }
                 }
+                // Progressive frame-sliced composition prevents main-thread jank when 20+ replies arrive at once:
+                // renders the first 5 rows immediately (filling the viewport) then steps +5 per vsync frame.
+                var renderedCount by remember(root.id) { mutableIntStateOf(5) }
+                LaunchedEffect(root.id, threaded.size) {
+                    val target = threaded.size
+                    if (renderedCount > target) {
+                        renderedCount = target.coerceAtLeast(5)
+                    } else if (renderedCount < target) {
+                        while (renderedCount < target) {
+                            withFrameNanos { }
+                            renderedCount = (renderedCount + 5).coerceAtMost(target)
+                        }
+                    }
+                }
+                val visibleCount = renderedCount.coerceAtMost(threaded.size)
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .animateContentSize(spring(dampingRatio = 1f, stiffness = 360f))
-                        .then(blurMod)
+                        .gpuBlur {
+                            // Only blur during collapse (zero offscreen bitmap cost during expand!)
+                            if (!expanded) {
+                                val blurFactor = (1f - expandProgressProvider()).coerceIn(0f, 1f)
+                                blurFactor * maxCollapseBlurPx
+                            } else 0f
+                        }
                         .padding(bottom = 10.dp)
                 ) {
-                    threaded.forEach { item ->
-                        ThreadedReplyRow(
-                            reply = item,
-                            rootPaddingStart = innerHorizontal,
-                            onCollapseThread = onToggleReplies
-                        )
+                    for (i in 0 until visibleCount) {
+                        val item = threaded[i]
+                        key(item.comment.id) {
+                            val replyToChild: (() -> Unit)? = remember(root.id, item.comment.id, onReply) {
+                                onReply?.let { cb -> { cb(ReplyTarget(root = root, target = item.comment)) } }
+                            }
+                            ThreadedReplyRow(
+                                reply = item,
+                                rootPaddingStart = innerHorizontal,
+                                onReply = replyToChild,
+                                highlighted = activeReplyTargetId == item.comment.id,
+                                onCollapseThread = onToggleReplies
+                            )
+                        }
                     }
                     if (replyState?.loading == true) {
                         Row(
@@ -415,10 +589,27 @@ fun LazyListScope.commentItems(
                             Spacer(Modifier.width(1.dp))
                         }
                         if (onToggleReplies != null) {
-                            Surface(
-                                onClick = onToggleReplies,
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f)
+                            val collapseInteraction = remember { MutableInteractionSource() }
+                            val collapsePressed by collapseInteraction.collectIsPressedAsState()
+                            Box(
+                                modifier = Modifier
+                                    .liquidGlassPressPhysics(
+                                        pressed = collapsePressed,
+                                        shape = CircleShape,
+                                        expandScaleX = 1.07f,
+                                        expandScaleY = 1.09f,
+                                        glowStrength = 1.15f
+                                    )
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f))
+                                    .clickable(
+                                        interactionSource = collapseInteraction,
+                                        indication = null,
+                                        onClick = {
+                                            AppleHaptics.impact(view)
+                                            onToggleReplies()
+                                        }
+                                    )
                             ) {
                                 Row(
                                     Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -433,26 +624,35 @@ fun LazyListScope.commentItems(
                     }
                 }
             }
+            }
         }
-        val dividerAlpha = 0.32f * (1f - expandProgress)
-        if (dividerAlpha > 0.01f) {
-            HorizontalDivider(
-                modifier = Modifier.padding(start = 66.dp, end = 20.dp),
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = dividerAlpha)
-            )
-        }
+        HorizontalDivider(
+            modifier = Modifier
+                .padding(start = 66.dp, end = 20.dp)
+                .then(
+                    if (everExpanded) {
+                        Modifier.graphicsLayer {
+                            alpha = (1f - expandProgressProvider()).coerceIn(0f, 1f)
+                        }
+                    } else Modifier
+                ),
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)
+        )
     }
 }
 
 @Composable private fun ThreadedReplyRow(
     reply: ThreadedReply,
     rootPaddingStart: Dp,
+    onReply: (() -> Unit)? = null,
+    highlighted: Boolean = false,
     onCollapseThread: (() -> Unit)?
 ) {
     val comment = reply.comment
     var viewing by remember(comment.id) { mutableIntStateOf(-1) }
-    val rootSpineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.36f)
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val rootSpineColor = primaryColor.copy(alpha = 0.36f)
     val branchColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f)
     val indentStep = 22.dp
     val avatarSize = 22.dp
@@ -462,16 +662,34 @@ fun LazyListScope.commentItems(
     val cleanedText = remember(comment.text, reply.parentName) {
         stripReplyPrefix(comment.text, reply.parentName)
     }
-
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val strokeWidthPx = with(density) { 1.5.dp.toPx() }
+    val branchStroke = remember(strokeWidthPx) { Stroke(width = strokeWidthPx, cap = StrokeCap.Round, join = StrokeJoin.Round) }
+    val branchPath = remember { Path() }
+    val view = androidx.compose.ui.platform.LocalView.current
+    // Tapping a reply row toggles/collapses the reply thread; the explicit "回复" button opens the comment composer.
+    val rowClick = onCollapseThread
     Box(
         Modifier
             .fillMaxWidth()
-            .then(if (onCollapseThread != null) Modifier.clickable(onClick = onCollapseThread) else Modifier)
+            .then(
+                if (rowClick != null) Modifier.clickable(
+                    onClick = {
+                        AppleHaptics.tick(view)
+                        rowClick()
+                    }
+                ) else Modifier
+            )
             .drawBehind {
+                if (highlighted) {
+                    val r = 14.dp.toPx()
+                    drawRoundRect(
+                        color = primaryColor.copy(alpha = 0.10f),
+                        cornerRadius = CornerRadius(r, r)
+                    )
+                }
                 val baseXPx = baseX.toPx()
                 val stepPx = indentStep.toPx()
-                val strokeWidth = 1.5.dp.toPx()
-                val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 val branchY = topPadding.toPx() + avatarSize.toPx() * 0.5f
                 val curveR = 7.dp.toPx()
                 val elbowEnd = 9.5.dp.toPx()
@@ -484,22 +702,21 @@ fun LazyListScope.commentItems(
                             color = if (col == 0) rootSpineColor else branchColor,
                             start = Offset(x, 0f),
                             end = Offset(x, size.height),
-                            strokeWidth = strokeWidth,
+                            strokeWidth = strokeWidthPx,
                             cap = StrokeCap.Round
                         )
                     }
                 }
 
-                // 2. Curved Reddit-style L-branch into this reply's avatar
+                // 2. Curved Reddit-style L-branch into this reply's avatar (reuses cached Path & Stroke!)
                 val ownX = baseXPx + reply.depth * stepPx
                 val ownColor = if (reply.depth == 0) rootSpineColor else branchColor
-                val path = Path().apply {
-                    moveTo(ownX, 0f)
-                    lineTo(ownX, (branchY - curveR).coerceAtLeast(0f))
-                    quadraticTo(ownX, branchY, ownX + curveR, branchY)
-                    lineTo(ownX + elbowEnd, branchY)
-                }
-                drawPath(path = path, color = ownColor, style = stroke)
+                branchPath.reset()
+                branchPath.moveTo(ownX, 0f)
+                branchPath.lineTo(ownX, (branchY - curveR).coerceAtLeast(0f))
+                branchPath.quadraticTo(ownX, branchY, ownX + curveR, branchY)
+                branchPath.lineTo(ownX + elbowEnd, branchY)
+                drawPath(path = branchPath, color = ownColor, style = branchStroke)
 
                 // 3. Vertical continuation down to next sibling at same depth
                 if (!reply.isLastSibling) {
@@ -507,7 +724,7 @@ fun LazyListScope.commentItems(
                         color = ownColor,
                         start = Offset(ownX, (branchY - curveR).coerceAtLeast(0f)),
                         end = Offset(ownX, size.height),
-                        strokeWidth = strokeWidth,
+                        strokeWidth = strokeWidthPx,
                         cap = StrokeCap.Round
                     )
                 }
@@ -521,7 +738,7 @@ fun LazyListScope.commentItems(
                             color = branchColor,
                             start = Offset(childX, childStartY),
                             end = Offset(childX, size.height),
-                            strokeWidth = strokeWidth,
+                            strokeWidth = strokeWidthPx,
                             cap = StrokeCap.Round
                         )
                     }
@@ -530,7 +747,17 @@ fun LazyListScope.commentItems(
             .padding(start = avatarStart, end = rootPaddingStart, top = topPadding, bottom = 8.dp)
     ) {
         Row(Modifier.fillMaxWidth()) {
-            AsyncImage(comment.avatar, "回复者头像", Modifier.size(avatarSize).clip(CircleShape))
+            val context = LocalContext.current
+            val avatarRequest = remember(context, comment.avatar) {
+                ImageRequest.Builder(context)
+                    .data(biliThumbUrl(comment.avatar, 72, 72))
+                    .size(72, 72)
+                    .precision(coil.size.Precision.INEXACT)
+                    .allowRgb565(true)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(avatarRequest, "回复者头像", Modifier.size(avatarSize).clip(CircleShape))
             Column(Modifier.weight(1f).padding(start = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(
@@ -557,11 +784,51 @@ fun LazyListScope.commentItems(
                 CommentPictureGrid(comment.pictures, thumbSize = 68.dp) { viewing = it }
                 Spacer(Modifier.height(4.dp))
                 val metaText = remember(comment.time, comment.likes) { "${displayDate(comment.time)}  ·  ${count(comment.likes)} 赞" }
-                Text(
-                    metaText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        metaText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (onReply != null) {
+                        Row(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (highlighted) primaryColor.copy(alpha = 0.16f)
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+                                )
+                                .clickable(
+                                    onClick = {
+                                        AppleHaptics.tick(view)
+                                        onReply()
+                                    }
+                                )
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .testTag("reply_sub_button_${comment.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            InterfaceIcon(
+                                Icons.Rounded.ChatBubbleOutline,
+                                null,
+                                Modifier.size(11.dp),
+                                tint = if (highlighted) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "回复",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (highlighted) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
         }
     }

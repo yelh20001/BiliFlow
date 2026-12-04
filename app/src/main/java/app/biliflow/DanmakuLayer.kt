@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -152,6 +153,7 @@ internal fun miniDanmakuAlpha(progress: Float): Float = 1f - ((progress - .2f) /
     Canvas(
         modifier
             .fillMaxSize()
+            .graphicsLayer { }
             .onGloballyPositioned { coords -> if (coords.isAttached) layerOrigin[0] = coords.boundsInWindow().topLeft }
             .onSizeChanged { width = it.width.toFloat(); height = it.height.toFloat() }
             .testTag(if (engine.isLive) "live_danmaku_overlay_count_${values.size}" else "danmaku_overlay_count_${values.size}")

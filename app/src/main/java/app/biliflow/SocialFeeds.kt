@@ -14,6 +14,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -43,18 +44,37 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
-@Composable fun NativeDynamicScreen(model: MainViewModel, onVideo: (Video) -> Unit, onWeb: (String) -> Unit, onLogin: () -> Unit,
-    topPadding: Dp, list: LazyListState, onDynamic: (String) -> Unit, active: Boolean = true, onActiveList: (LazyListState) -> Unit = {}) {
+@Composable fun NativeDynamicScreen(
+    model: MainViewModel,
+    onVideo: (Video) -> Unit,
+    onWeb: (String) -> Unit,
+    onLogin: () -> Unit,
+    topPadding: Dp,
+    list: LazyListState,
+    onDynamic: (String) -> Unit,
+    active: Boolean = true,
+    onActiveList: (LazyListState) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") haze: HazeState? = null,
+    compactProgress: () -> Float = { 0f }
+) {
     var authors by remember(model.account?.id) { mutableStateOf(mergeDynamicAuthorOrder(emptyList(), model.dynamicAuthors, model.dynamicAuthor)) }
     val pager = rememberPagerState(initialPage = authors.indexOfFirst { it.id == model.dynamicAuthor?.id }.let { if (it < 0) 0 else it + 1 },
         pageCount = { authors.size + 1 })
     val holder = rememberSaveableStateHolder()
     val scope = rememberCoroutineScope()
+    val dynamicFeedHaze = remember { HazeState() }
     LaunchedEffect(model.dynamicAuthors, model.dynamicAuthor?.id) {
         authors = if (pager.settledPage == 0 && !pager.isScrollInProgress && model.dynamicAuthor == null) model.dynamicAuthors
             else mergeDynamicAuthorOrder(authors, model.dynamicAuthors, model.dynamicAuthor)
@@ -76,58 +96,194 @@ import kotlinx.coroutines.launch
         val target = authors.indexOfFirst { it.id == author?.id }.let { if (it < 0) 0 else it + 1 }
         scope.launch { pager.animateScrollToPage(target) }
     }
-    Column(Modifier.fillMaxSize().padding(top = topPadding)) {
-    if (model.account != null) DynamicAuthorSelector(model, authors, select)
-    HorizontalPager(state = pager, key = { page -> authors.getOrNull(page - 1)?.id ?: 0L }, beyondViewportPageCount = 1,
-        userScrollEnabled = active && model.account != null && authors.isNotEmpty(), modifier = Modifier.weight(1f).fillMaxWidth().testTag("dynamic_author_pager")) { page ->
-        val author = authors.getOrNull(page - 1)
-        holder.SaveableStateProvider(author?.id ?: 0L) {
-            val pageList = if (author == null) list else rememberLazyListState()
-            val pageActive = active && pager.settledPage == page && !pager.isScrollInProgress && model.dynamicAuthor?.id == author?.id
-            SideEffect { if (pageActive) onActiveList(pageList) }
-            Box(Modifier.fillMaxSize().testTag("dynamic_author_page_${author?.id ?: 0L}")
-                .then(if (pager.currentPage != page) Modifier.clearAndSetSemantics { } else Modifier)) {
-                DynamicAuthorPage(model, author, model.dynamicFeed(author?.id), onVideo, onWeb, onLogin, pageList, onDynamic, pageActive, { select(null) })
+    val showAuthorRail = model.account != null
+    val feedTopPadding = if (showAuthorRail) topPadding + 60.dp else topPadding + 8.dp
+    Box(Modifier.fillMaxSize()) {
+        HorizontalPager(
+            state = pager,
+            key = { page -> authors.getOrNull(page - 1)?.id ?: 0L },
+            beyondViewportPageCount = 1,
+            userScrollEnabled = active && model.account != null && authors.isNotEmpty(),
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (showAuthorRail) Modifier.hazeSource(dynamicFeedHaze) else Modifier)
+                .background(MaterialTheme.colorScheme.background)
+                .testTag("dynamic_author_pager")
+        ) { page ->
+            val author = authors.getOrNull(page - 1)
+            holder.SaveableStateProvider(author?.id ?: 0L) {
+                val pageList = if (author == null) list else rememberLazyListState()
+                val pageActive = active && pager.settledPage == page && !pager.isScrollInProgress && model.dynamicAuthor?.id == author?.id
+                SideEffect { if (pageActive) onActiveList(pageList) }
+                Box(Modifier.fillMaxSize().testTag("dynamic_author_page_${author?.id ?: 0L}")
+                    .then(if (pager.currentPage != page) Modifier.clearAndSetSemantics { } else Modifier)) {
+                    DynamicAuthorPage(model, author, model.dynamicFeed(author?.id), onVideo, onWeb, onLogin, pageList, onDynamic, pageActive, { select(null) }, feedTopPadding)
+                }
             }
         }
-    }
+        if (showAuthorRail) {
+            DynamicAuthorSelector(
+                model = model,
+                authors = authors,
+                activePage = pager.currentPage,
+                pageOffsetFraction = pager.currentPageOffsetFraction,
+                select = select,
+                haze = dynamicFeedHaze,
+                topOffset = topPadding,
+                compactProgress = compactProgress,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
+        }
     }
 }
 
-@Composable private fun DynamicAuthorSelector(model: MainViewModel, authors: List<FollowedAuthor>, select: (FollowedAuthor?) -> Unit) {
+@Composable private fun DynamicAuthorSelector(
+    model: MainViewModel,
+    authors: List<FollowedAuthor>,
+    activePage: Int,
+    pageOffsetFraction: Float,
+    select: (FollowedAuthor?) -> Unit,
+    haze: HazeState,
+    topOffset: Dp,
+    compactProgress: () -> Float,
+    modifier: Modifier = Modifier
+) {
     val authorRow = rememberLazyListState()
-    val selectedId = model.dynamicAuthor?.id
-    LaunchedEffect(selectedId) {
-        val index = authors.indexOfFirst { it.id == selectedId } + 1
+    val config = LocalGlassConfig.current
+    val liquid = isLiquidStyle()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    val livePosition = (activePage + pageOffsetFraction).coerceIn(0f, authors.size.toFloat())
+    val liveSelectedPage = kotlin.math.round(livePosition).toInt().coerceIn(0, authors.size)
+    LaunchedEffect(liveSelectedPage) {
         val visible = authorRow.layoutInfo.visibleItemsInfo
-        if (selectedId == null) authorRow.animateScrollToItem(0)
-        else if (index > 0 && visible.none { it.key == selectedId }) {
-            if (visible.isEmpty()) authorRow.scrollToItem((index - 2).coerceAtLeast(0))
-            else authorRow.animateScrollToItem((index - 2).coerceAtLeast(0))
+        if (liveSelectedPage == 0) authorRow.animateScrollToItem(0)
+        else {
+            val targetId = authors.getOrNull(liveSelectedPage - 1)?.id
+            if (targetId != null && visible.none { it.key == targetId }) {
+                if (visible.isEmpty()) authorRow.scrollToItem((liveSelectedPage - 2).coerceAtLeast(0))
+                else authorRow.animateScrollToItem((liveSelectedPage - 2).coerceAtLeast(0))
+            }
         }
     }
-    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp).testTag("dynamic_author_selector")) {
-        LazyRow(state = authorRow, contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.testTag("followed_authors_count_${authors.size}")) {
-            item {
-                val allSelected = selectedId == null
-                val allColor by animateColorAsState(if (allSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh, tween(200), label = "all author color")
-                val allScale by animateFloatAsState(if (allSelected) 1.06f else 1f, spring(dampingRatio = 0.72f, stiffness = 500f), label = "all author scale")
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(64.dp).clickable { select(null) }) {
-                    Surface(shape = CircleShape, color = allColor, modifier = Modifier.size(54.dp).graphicsLayer { scaleX = allScale; scaleY = allScale }) {
-                        Box(contentAlignment = Alignment.Center) { InterfaceIcon(Icons.Rounded.DynamicFeed, "全部关注动态") }
-                    }
-                    Text("全部", Modifier.padding(top = 7.dp), style = MaterialTheme.typography.labelSmall)
-                }
+    val railHeight = 52.dp
+    val avatarSize = 36.dp
+    val railShape = CircleShape
+
+    Column(
+        modifier
+            .widthIn(max = 860.dp)
+            .fillMaxWidth()
+            .padding(top = topOffset + 2.dp, start = 14.dp, end = 14.dp)
+            .offset {
+                val cp = compactProgress().coerceIn(0f, 1f)
+                IntOffset(0, -with(density) { (10f * cp).dp.toPx() }.roundToInt())
             }
-            items(authors, key = { it.id }) { candidate ->
-                val isSelected = selectedId == candidate.id
-                val borderWidth by animateDpAsState(if (isSelected) 3.dp else 1.5.dp, spring(stiffness = 460f), label = "author border width")
-                val borderColor by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, tween(200), label = "author border color")
-                val avatarScale by animateFloatAsState(if (isSelected) 1.06f else 1f, spring(dampingRatio = 0.72f, stiffness = 500f), label = "author avatar scale")
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(64.dp).clickable { select(candidate) }.testTag("followed_author_${candidate.id}")) {
-                    Box(Modifier.size(54.dp).graphicsLayer { scaleX = avatarScale; scaleY = avatarScale }) {
+            .testTag("dynamic_author_selector")
+    ) {
+        ScaledGlassLayout(
+            scale = { 1f - 0.12f * compactProgress().coerceIn(0f, 1f) },
+            contentModifier = Modifier
+                .fillMaxWidth()
+                .height(railHeight),
+            backdrop = {
+                // Permanent floating Liquid Glass backdrop matching the top bar (fixed-size GPU scaling!)
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (liquid) {
+                                Modifier
+                                    .liquidOpticalRefraction(
+                                        cornerRadius = railHeight / 2,
+                                        config = config,
+                                        clipShape = railShape,
+                                        bezelWidth = 20.dp,
+                                        maxDisplacement = 28.dp
+                                    )
+                                    .hazeEffect(haze, liquidGlassStyle(config)) { inputScale = HazeInputScale.Fixed(0.38f) }
+                            } else {
+                                Modifier.clip(railShape).hazeEffect(haze, glassStyle()) { inputScale = HazeInputScale.Fixed(0.38f) }
+                            }
+                        )
+                )
+            }
+        ) {
+            LazyRow(
+                state = authorRow,
+                contentPadding = PaddingValues(horizontal = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(railShape)
+                    .testTag("followed_authors_count_${authors.size}")
+            ) {
+                item {
+                    val allProximity = (1f - kotlin.math.abs(livePosition - 0f)).coerceIn(0f, 1f)
+                    val allColor = androidx.compose.ui.graphics.lerp(
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                        MaterialTheme.colorScheme.primaryContainer,
+                        allProximity
+                    )
+                    val allScale = 1f + 0.06f * allProximity
+                    val allInteraction = remember { MutableInteractionSource() }
+                    val allPressed by allInteraction.collectIsPressedAsState()
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(avatarSize)
+                            .graphicsLayer { scaleX = allScale; scaleY = allScale }
+                            .liquidGlassTouchFlash(pressed = allPressed, shape = CircleShape, glowStrength = 1.0f)
+                            .clickable(
+                                interactionSource = allInteraction,
+                                indication = null
+                            ) {
+                                AppleHaptics.tick(view)
+                                select(null)
+                            }
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = allColor,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                InterfaceIcon(Icons.Rounded.DynamicFeed, "全部关注动态", Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+                items(authors.size, key = { authors[it].id }) { index ->
+                    val candidate = authors[index]
+                    val slotPosition = (index + 1).toFloat()
+                    val proximity = (1f - kotlin.math.abs(livePosition - slotPosition)).coerceIn(0f, 1f)
+                    val borderWidth = (1.2f + 1.6f * proximity).dp
+                    val borderColor = androidx.compose.ui.graphics.lerp(
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        MaterialTheme.colorScheme.primary,
+                        proximity
+                    )
+                    val avatarScale = 1f + 0.06f * proximity
+                    val avatarInteraction = remember(candidate.id) { MutableInteractionSource() }
+                    val avatarPressed by avatarInteraction.collectIsPressedAsState()
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(avatarSize)
+                            .graphicsLayer { scaleX = avatarScale; scaleY = avatarScale }
+                            .liquidGlassTouchFlash(pressed = avatarPressed, shape = CircleShape, glowStrength = 1.0f)
+                            .clickable(
+                                interactionSource = avatarInteraction,
+                                indication = null
+                            ) {
+                                AppleHaptics.tick(view)
+                                select(candidate)
+                            }
+                            .testTag("followed_author_${candidate.id}")
+                    ) {
                         Surface(shape = CircleShape, border = BorderStroke(borderWidth, borderColor), modifier = Modifier.fillMaxSize()) {
-                            AsyncImage(candidate.avatar, "关注的 UP 主", Modifier.padding(3.dp).clip(CircleShape))
+                            AsyncImage(candidate.avatar, "关注的 UP 主", Modifier.padding(2.dp).clip(CircleShape))
                         }
                         androidx.compose.animation.AnimatedVisibility(
                             visible = candidate.updated,
@@ -135,58 +291,129 @@ import kotlinx.coroutines.launch
                             exit = scaleOut(tween(180)) + fadeOut(tween(150)),
                             modifier = Modifier.align(Alignment.TopEnd)
                         ) {
-                            Box(Modifier.size(12.dp).background(MaterialTheme.colorScheme.surface, CircleShape).padding(2.dp).background(MaterialTheme.colorScheme.primary, CircleShape).testTag("author_update_dot"))
+                            Box(Modifier.size(9.dp).background(MaterialTheme.colorScheme.surface, CircleShape).padding(1.5.dp).background(MaterialTheme.colorScheme.primary, CircleShape).testTag("author_update_dot"))
                         }
                     }
-                    Text(candidate.name, Modifier.padding(top = 7.dp), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (model.authorsMore) item {
+                    TextButton(
+                        onClick = { model.loadDynamicAuthors(true) },
+                        enabled = !model.authorsLoading,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) { Text("更多", fontSize = 11.sp) }
                 }
             }
-            if (model.authorsMore) item { TextButton(onClick = { model.loadDynamicAuthors(true) }, enabled = !model.authorsLoading) { Text("更多关注") } }
         }
-        if (model.authorsLoading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
+        if (model.authorsLoading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
     }
 }
 
 @Composable private fun DynamicAuthorPage(model: MainViewModel, author: FollowedAuthor?, feed: DynamicFeedSnapshot,
     onVideo: (Video) -> Unit, onWeb: (String) -> Unit, onLogin: () -> Unit, list: LazyListState,
-    onDynamic: (String) -> Unit, active: Boolean, onAll: () -> Unit) {
+    onDynamic: (String) -> Unit, active: Boolean, onAll: () -> Unit, topPadding: Dp = 12.dp) {
     LaunchedEffect(list, model.account?.id, active) {
         if (!active) return@LaunchedEffect
-        snapshotFlow { val info = list.layoutInfo; Triple(info.visibleItemsInfo.lastOrNull()?.index ?: 0, info.totalItemsCount, model.dynamicLoading) }
-            .distinctUntilChanged().collect { (last, total, loading) ->
-                if (!loading && total > 1 && last >= total - 3 && model.dynamicError == null && model.dynamicMore) model.loadDynamic(true)
-            }
+        snapshotFlow {
+            val first = list.firstVisibleItemIndex
+            val canForward = list.canScrollForward
+            val scrolling = list.isScrollInProgress
+            val loading = model.dynamicLoading
+            val hasError = model.dynamicError != null
+            val more = model.dynamicMore
+            val postCount = feed.posts.size
+            @Suppress("UNUSED_EXPRESSION")
+            first + postCount + if (scrolling) 1 else 0
+            val info = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { list.layoutInfo }
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val total = info.totalItemsCount
+            val shouldLoad = !loading && total > 1 && last >= 0 &&
+                (last >= total - 3 || !canForward) &&
+                !hasError && more
+            if (shouldLoad) postCount to total else null
+        }.distinctUntilChanged().collect { trigger ->
+            if (trigger != null) model.loadDynamic(true)
+        }
     }
-    LazyColumn(state = list, modifier = Modifier.testTag("dynamic_list_request_${model.dynamicEpoch}"), contentPadding = PaddingValues(top = 12.dp, bottom = 108.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            if (model.account == null) {
-                EmptyState(Icons.Rounded.Forum, "登录后查看关注动态", "连接你的账号，发现 UP 主的新内容")
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Button(onClick = onLogin) { Text("登录账号") } }
-            } else if (!model.appAuthorized) {
-                EmptyState(Icons.Rounded.Forum, "完成 App 授权后查看动态", "安卓动态需要使用账号的 App 授权")
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Button(onClick = onLogin) { Text("完成 App 授权") } }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val cols = dynamicColumns(maxWidth.value.toInt())
+        val wideSingle = cols == 1 && maxWidth >= 680.dp
+        val postRows = remember(feed.posts, cols) { if (cols > 1) feed.posts.chunked(cols) else emptyList() }
+        LazyColumn(
+            state = list,
+            modifier = Modifier.fillMaxSize().testTag("dynamic_list_request_${model.dynamicEpoch}"),
+            contentPadding = PaddingValues(top = topPadding, bottom = 108.dp),
+            verticalArrangement = Arrangement.spacedBy(if (cols > 1) 14.dp else 12.dp)
+        ) {
+            item {
+                if (model.account == null) {
+                    EmptyState(Icons.Rounded.Forum, "登录后查看关注动态", "连接你的账号，发现 UP 主的新内容")
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Button(onClick = onLogin) { Text("登录账号") } }
+                } else if (!model.appAuthorized) {
+                    EmptyState(Icons.Rounded.Forum, "完成 App 授权后查看动态", "安卓动态需要使用账号的 App 授权")
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Button(onClick = onLogin) { Text("完成 App 授权") } }
+                }
             }
-        }
-        if (author != null) item {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onAll) { Text("全部关注") }
+            if (author != null) item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onAll) { Text("全部关注") }
+                }
             }
+            model.authorsError?.let { message -> item { ErrorCard(message, { if (active) model.loadDynamicAuthors() }) } }
+            if (model.dynamicAuthor?.id == author?.id) model.dynamicReadError?.let { message -> item { ErrorCard("已读状态同步失败：$message", model::retryDynamicReadSync) } }
+            if (cols > 1) {
+                items(postRows, key = { row -> row.joinToString("_") { it.id } }, contentType = { "dynamic_row" }) { row ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .animateItem(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        row.forEach { post ->
+                            DynamicCard(
+                                post = post,
+                                onVideo = onVideo,
+                                onWeb = onWeb,
+                                onDynamic = onDynamic,
+                                boxed = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            } else {
+                items(feed.posts, key = { it.id }, contentType = { "dynamic_post" }) { post ->
+                    if (wideSingle) {
+                        Box(Modifier.fillMaxWidth().animateItem(), contentAlignment = Alignment.TopCenter) {
+                            DynamicCard(
+                                post = post,
+                                onVideo = onVideo,
+                                onWeb = onWeb,
+                                onDynamic = onDynamic,
+                                boxed = true,
+                                modifier = Modifier.widthIn(max = 680.dp).padding(horizontal = 16.dp)
+                            )
+                        }
+                    } else {
+                        DynamicCard(post, onVideo, onWeb, onDynamic, modifier = Modifier.animateItem())
+                    }
+                }
+            }
+            if (feed.loading || (!feed.loaded && feed.error == null && model.account != null)) item { LoadingCards(feed.posts.isEmpty(), compact = cols > 1) }
+            feed.error?.let { error -> item { ErrorCard(error, { if (active) model.loadDynamic(feed.posts.isNotEmpty()) }) } }
+            if (model.account != null && feed.loaded && !feed.loading && feed.error == null && feed.posts.isEmpty()) item { EmptyState(Icons.Rounded.Forum, "暂时没有新动态", "关注更多喜欢的 UP 主，或稍后刷新") }
         }
-        model.authorsError?.let { message -> item { ErrorCard(message, { if (active) model.loadDynamicAuthors() }) } }
-        if (model.dynamicAuthor?.id == author?.id) model.dynamicReadError?.let { message -> item { ErrorCard("已读状态同步失败：$message", model::retryDynamicReadSync) } }
-        items(feed.posts, key = { it.id }) { post -> DynamicCard(post, onVideo, onWeb, onDynamic, modifier = Modifier.animateItem()) }
-        if (feed.loading || (!feed.loaded && feed.error == null && model.account != null)) item { LoadingCards(feed.posts.isEmpty()) }
-        feed.error?.let { error -> item { ErrorCard(error, { if (active) model.loadDynamic(feed.posts.isNotEmpty()) }) } }
-        if (model.account != null && feed.loaded && !feed.loading && feed.error == null && feed.posts.isEmpty()) item { EmptyState(Icons.Rounded.Forum, "暂时没有新动态", "关注更多喜欢的 UP 主，或稍后刷新") }
     }
 }
 
-@Composable private fun DynamicCard(post: DynamicPost, onVideo: (Video) -> Unit, onWeb: (String) -> Unit, onDynamic: (String) -> Unit, nested: Boolean = false, modifier: Modifier = Modifier) {
+@Composable private fun DynamicCard(post: DynamicPost, onVideo: (Video) -> Unit, onWeb: (String) -> Unit, onDynamic: (String) -> Unit, nested: Boolean = false, boxed: Boolean = false, modifier: Modifier = Modifier) {
     val cardTag = "dynamic_card_${if (nested) "original" else if (post.original != null) "forward" else if (post.video != null) "video" else "post"}_${post.id}"
     val body: @Composable () -> Unit = {
         Column(Modifier.padding(if (nested) 14.dp else 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AsyncImage(post.avatar, "UP 主头像", Modifier.size(if (nested) 28.dp else 38.dp).clip(CircleShape))
+                AsyncImage(biliThumbUrl(post.avatar, 96, 96), "UP 主头像", Modifier.size(if (nested) 28.dp else 38.dp).clip(CircleShape))
                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                     Text(post.author, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
                     Text(post.time, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -206,7 +433,7 @@ import kotlinx.coroutines.launch
                 else Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     post.pictures.take(9).chunked(3).forEach { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            row.forEach { picture -> AsyncImage(picture, "动态配图", Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp)).clickable { onDynamic(post.id) }, contentScale = ContentScale.Crop) }
+                            row.forEach { picture -> AsyncImage(biliThumbUrl(picture, 360, 360), "动态配图", Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp)).clickable { onDynamic(post.id) }, contentScale = ContentScale.Crop) }
                             repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
@@ -247,6 +474,13 @@ import kotlinx.coroutines.launch
     }
     if (nested) {
         Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = modifier.fillMaxWidth().testTag(cardTag)) { body() }
+    } else if (boxed) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = if (isLiquidStyle()) liquidCardBorder() else null,
+            modifier = modifier.fillMaxWidth().testTag(cardTag)
+        ) { body() }
     } else {
         Column(modifier.fillMaxWidth().testTag(cardTag)) {
             body()
@@ -255,48 +489,92 @@ import kotlinx.coroutines.launch
     }
 }
 
-@Composable fun NativeLiveScreen(model: MainViewModel, open: (Long) -> Unit, onLogin: () -> Unit, topPadding: Dp) {
+@Composable fun NativeLiveScreen(model: MainViewModel, open: (Long) -> Unit, onLogin: () -> Unit, topPadding: Dp, listState: LazyListState = rememberLazyListState()) {
     LaunchedEffect(model.account?.id) { if (model.rooms.isEmpty()) model.loadLive() else model.loadFollowedLive() }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(top = topPadding + 12.dp, bottom = 108.dp)) {
-        item {
-            SectionHeading("关注的直播", if (model.account == null) "登录后看关注 UP 主的直播" else "${model.followedRooms.size} 位关注的 UP 主正在直播") {
-                IconButton(onClick = { model.loadFollowedLive() }, enabled = !model.followedLiveLoading) { SpinningRefreshIcon(model.followedLiveLoading, "刷新关注直播") }
-            }
-            when {
-                model.account == null -> TextButton(onClick = onLogin, modifier = Modifier.padding(horizontal = 20.dp)) { Text("登录查看关注直播") }
-                model.followedLiveLoading && model.followedRooms.isEmpty() -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(20.dp))
-                model.followedLiveError != null -> ErrorCard(model.followedLiveError!!, model::loadFollowedLive)
-                model.followedRooms.isEmpty() -> Text("关注的 UP 主暂时没有开播", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                else -> LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(model.followedRooms, key = { it.id }) { room ->
-                        val interactionSource = remember { MutableInteractionSource() }
-                        Surface(onClick = { open(room.id) }, interactionSource = interactionSource, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, border = if (isLiquidStyle()) liquidCardBorder() else null, modifier = Modifier.width(156.dp).animateItem().pressScale(interactionSource)) {
-                            Column {
-                                Cover(room.cover, room.title, Modifier.fillMaxWidth().height(88.dp))
-                                Column(Modifier.padding(10.dp)) {
-                                    Text("● ${room.author}", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(room.title, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val cols = liveColumns(maxWidth.value.toInt())
+        val roomRows = remember(model.rooms, cols) { if (cols > 1) model.rooms.chunked(cols) else emptyList() }
+        val followedCardWidth = if (cols > 1) 182.dp else 156.dp
+        val followedCoverHeight = if (cols > 1) 102.dp else 88.dp
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(if (cols > 1) 14.dp else 16.dp),
+            contentPadding = PaddingValues(top = topPadding + 12.dp, bottom = 108.dp)
+        ) {
+            item {
+                SectionHeading("关注的直播", if (model.account == null) "登录后看关注 UP 主的直播" else "${model.followedRooms.size} 位关注的 UP 主正在直播") {
+                    IconButton(onClick = { model.loadFollowedLive() }, enabled = !model.followedLiveLoading) { SpinningRefreshIcon(model.followedLiveLoading, "刷新关注直播") }
+                }
+                when {
+                    model.account == null -> TextButton(onClick = onLogin, modifier = Modifier.padding(horizontal = 20.dp)) { Text("登录查看关注直播") }
+                    model.followedLiveLoading && model.followedRooms.isEmpty() -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(20.dp))
+                    model.followedLiveError != null -> ErrorCard(model.followedLiveError!!, model::loadFollowedLive)
+                    model.followedRooms.isEmpty() -> Text("关注的 UP 主暂时没有开播", Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else -> LazyRow(contentPadding = PaddingValues(horizontal = if (cols > 1) 16.dp else 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(model.followedRooms, key = { it.id }) { room ->
+                            val interactionSource = remember { MutableInteractionSource() }
+                            Surface(onClick = { open(room.id) }, interactionSource = interactionSource, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, border = if (isLiquidStyle()) liquidCardBorder() else null, modifier = Modifier.width(followedCardWidth).animateItem().pressScale(interactionSource)) {
+                                Column {
+                                    Cover(room.cover, room.title, Modifier.fillMaxWidth().height(followedCoverHeight))
+                                    Column(Modifier.padding(10.dp)) {
+                                        Text("● ${room.author}", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(room.title, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-        item { SectionHeading("正在发生的精彩", "发现新的直播间") { IconButton(onClick = model::loadLive, enabled = !model.liveLoading) { SpinningRefreshIcon(model.liveLoading, "刷新直播") } } }
-        items(model.rooms, key = { it.id }) { room ->
-            val interactionSource = remember { MutableInteractionSource() }
-            Surface(onClick = { open(room.id) }, interactionSource = interactionSource, shape = RoundedCornerShape(22.dp), border = if (isLiquidStyle()) liquidCardBorder() else null, modifier = Modifier.padding(horizontal = 20.dp).animateItem().pressScale(interactionSource), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                Column {
-                    Cover(room.cover, room.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
-                    Column(Modifier.padding(16.dp)) {
-                        Text(room.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text("${room.author} · 人气 ${count(room.online)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+            item { SectionHeading("正在发生的精彩", "发现新的直播间") { IconButton(onClick = model::loadLive, enabled = !model.liveLoading) { SpinningRefreshIcon(model.liveLoading, "刷新直播") } } }
+            if (cols > 1) {
+                items(roomRows, key = { row -> row.joinToString("_") { it.id.toString() } }, contentType = { "live_row" }) { row ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .animateItem(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        row.forEach { room ->
+                            val interactionSource = remember(room.id) { MutableInteractionSource() }
+                            Surface(
+                                onClick = { open(room.id) },
+                                interactionSource = interactionSource,
+                                shape = RoundedCornerShape(18.dp),
+                                border = if (isLiquidStyle()) liquidCardBorder() else null,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.weight(1f).pressScale(interactionSource)
+                            ) {
+                                Column {
+                                    Cover(room.cover, room.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                                    Column(Modifier.padding(12.dp)) {
+                                        Text(room.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text("${room.author} · 人气 ${count(room.online)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
+                                    }
+                                }
+                            }
+                        }
+                        repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            } else {
+                items(model.rooms, key = { it.id }, contentType = { "live_room" }) { room ->
+                    val interactionSource = remember { MutableInteractionSource() }
+                    Surface(onClick = { open(room.id) }, interactionSource = interactionSource, shape = RoundedCornerShape(22.dp), border = if (isLiquidStyle()) liquidCardBorder() else null, modifier = Modifier.padding(horizontal = 20.dp).animateItem().pressScale(interactionSource), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        Column {
+                            Cover(room.cover, room.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                            Column(Modifier.padding(16.dp)) {
+                                Text(room.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("${room.author} · 人气 ${count(room.online)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                            }
+                        }
                     }
                 }
             }
+            if (model.liveLoading) item { LoadingCards(model.rooms.isEmpty(), compact = cols > 1) }
+            model.liveError?.let { error -> item { ErrorCard(error, model::loadLive) } }
         }
-        if (model.liveLoading) item { LoadingCards(model.rooms.isEmpty()) }
-        model.liveError?.let { error -> item { ErrorCard(error, model::loadLive) } }
     }
 }
