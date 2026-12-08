@@ -1,6 +1,6 @@
 # BiliFlow
 
-原生 Android B 站客户端 0.15.1。Kotlin、Jetpack Compose、Material 3 与 Media3，最低 Android 8.0（API 26）。
+原生 Android B 站客户端 1.0.1。Kotlin、Jetpack Compose、Material 3 与 Media3，最低 Android 8.0（API 26）。
 
 ## 界面与浏览
 
@@ -97,7 +97,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Offline
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Offline -Release
 ```
 
-交付 APK：`dist/BiliFlow.apk`；调试版本为 `dist/BiliFlow-debug.apk`。测试与 Lint 报告在 `app/build/reports/`。
+正式包输出到 `dist/BiliFlow.apk`，调试包输出到 `dist/BiliFlow-debug.apk`。测试与 Lint 报告在 `app/build/reports/`。
+
+自行构建签名发行包时，在环境变量或本机 `local.properties` 中设置 `BILIFLOW_STORE_FILE`、`BILIFLOW_STORE_PASSWORD`、`BILIFLOW_KEY_ALIAS` 和 `BILIFLOW_KEY_PASSWORD`。没有签名文件时，可以用 `gradlew.bat :app:assembleRelease` 生成未签名的 APK。
 
 ## Android 测试平台
 

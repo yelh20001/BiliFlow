@@ -1,3 +1,4 @@
+import java.util.Properties
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -42,6 +43,17 @@ val prepareExtractorCompat by tasks.registering {
 configurations.configureEach {
     if (name != extractorOriginal.name) exclude(group = "androidx.media3", module = "media3-extractor")
 }
+
+val localProperties = Properties()
+rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use(localProperties::load)
+fun signingSetting(name: String): String? =
+    providers.environmentVariable(name).orNull ?: localProperties.getProperty(name)
+
+val releaseKeystore = file(signingSetting("BILIFLOW_STORE_FILE") ?: "signing/biliflow-apple-release.jks")
+val releaseStorePassword = signingSetting("BILIFLOW_STORE_PASSWORD")
+val releaseKeyAlias = signingSetting("BILIFLOW_KEY_ALIAS")
+val releaseKeyPassword = signingSetting("BILIFLOW_KEY_PASSWORD")
+
 android {
     namespace = "app.biliflow"
     compileSdk = 35
@@ -49,9 +61,19 @@ android {
         applicationId = "app.biliflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "0.15.1"
+        versionCode = 26
+        versionName = "1.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    signingConfigs {
+        if (releaseKeystore.isFile) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -60,8 +82,7 @@ android {
         getByName("release") {
             isMinifyEnabled = true
             isShrinkResources = true
-            // Preserve update compatibility with previous local installations.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro", "compat/media3-extractor-consumer-rules.pro")
         }
     }

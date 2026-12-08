@@ -36,18 +36,44 @@ import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 
 /** The previous destination remains composed underneath, including on a cancelled gesture. */
-@Composable fun PredictiveBackSurface(enabled: Boolean = true, onBack: () -> Unit, resetKey: Any? = Unit, retainedDestination: Boolean = false, color: Color = MaterialTheme.colorScheme.background, content: @Composable () -> Unit) {
+@Composable fun PredictiveBackSurface(
+    enabled: Boolean = true,
+    onBack: () -> Unit,
+    resetKey: Any? = Unit,
+    retainedDestination: Boolean = false,
+    color: Color = MaterialTheme.colorScheme.background,
+    onRevealUnderneath: ((Boolean) -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
     val progress = remember { Animatable(0f) }
     val exit = remember { Animatable(0f) }
     var committed by remember { mutableStateOf(false) }
-    LaunchedEffect(resetKey) { if (committed && retainedDestination) { progress.animateTo(0f, tween(160)); exit.snapTo(0f); committed = false } }
+    val revealCallback by rememberUpdatedState(onRevealUnderneath)
+    DisposableEffect(Unit) {
+        onDispose { revealCallback?.invoke(false) }
+    }
+    LaunchedEffect(resetKey) {
+        if (committed && retainedDestination) {
+            progress.animateTo(0f, tween(160))
+            exit.snapTo(0f)
+            committed = false
+            revealCallback?.invoke(false)
+        }
+    }
     var edge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
     val callback by rememberUpdatedState(onBack)
     val displayCorners = rememberDisplayCorners()
     PredictiveBackHandler(enabled) { events ->
         var started = false
         try {
-            events.collect { event -> started = true; edge = event.swipeEdge; progress.snapTo(event.progress) }
+            events.collect { event ->
+                if (!started) {
+                    started = true
+                    revealCallback?.invoke(true)
+                }
+                edge = event.swipeEdge
+                progress.snapTo(event.progress)
+            }
             if (started && !retainedDestination) {
                 committed = true
                 // Keep the same playing TextureView until the last exit frame is presented.
@@ -62,7 +88,10 @@ import dev.chrisbanes.haze.hazeEffect
                 callback()
             }
         } catch (cancelled: CancellationException) {
-            if (!committed) withContext(NonCancellable) { progress.animateTo(0f, spring(dampingRatio = .85f, stiffness = 600f)) }
+            if (!committed) withContext(NonCancellable) {
+                progress.animateTo(0f, spring(dampingRatio = .85f, stiffness = 600f))
+                revealCallback?.invoke(false)
+            }
             throw cancelled
         }
     }
@@ -70,11 +99,13 @@ import dev.chrisbanes.haze.hazeEffect
         val p = progress.value
         val settle = exit.value
         alpha = 1f - settle
-        scaleX = (1f - .09f * p) * (1f - .025f * settle); scaleY = scaleX
-        translationX = size.width * (.13f * p + (1.05f - .13f * p) * settle) * if (edge == BackEventCompat.EDGE_LEFT) 1 else -1
-        val radii = displayCorners.compensated(scaleX)
+        // Keep scaleX/scaleY = 1f so nested Haze (hazeSource <-> hazeEffect) never drifts
+        // from scaled-screen-coordinate offset errors during or after predictive back gestures.
+        val slide = .22f * p + (1.02f - .22f * p) * settle
+        translationX = size.width * slide * if (edge == BackEventCompat.EDGE_LEFT) 1 else -1
+        val radii = displayCorners.compensated(1f)
         shape = AbsoluteRoundedCornerShape(CornerSize(radii.topLeft), CornerSize(radii.topRight), CornerSize(radii.bottomRight), CornerSize(radii.bottomLeft))
-        clip = p > 0f
+        clip = p > 0f || settle > 0f
         shadowElevation = 16.dp.toPx() * p * (1f - settle)
     }, color = color, contentColor = MaterialTheme.colorScheme.onBackground) { content() }
 }

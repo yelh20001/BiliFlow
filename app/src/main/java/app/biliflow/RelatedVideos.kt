@@ -46,9 +46,21 @@ suspend fun BiliApi.relatedVideos(id: String): List<Video> {
 }
 @Composable fun AutoRevealRelated(list: LazyListState, state: RelatedVideosState) {
     LaunchedEffect(list, state) {
-        snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) to list.layoutInfo.totalItemsCount }
+        snapshotFlow {
+            val first = list.firstVisibleItemIndex
+            val canForward = list.canScrollForward
+            val scrolling = list.isScrollInProgress
+            val visibleCount = state.videos.size
+            @Suppress("UNUSED_EXPRESSION")
+            first + visibleCount + if (scrolling) 1 else 0
+            val info = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { list.layoutInfo }
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            Triple(last, info.totalItemsCount, canForward)
+        }
             .distinctUntilChanged()
-            .collect { (last, total) -> if (total > 0 && last >= total - 3) state.revealMore() }
+            .collect { (last, total, canForward) ->
+                if (total > 0 && last >= 0 && (last >= total - 3 || !canForward)) state.revealMore()
+            }
     }
 }
 fun LazyListScope.relatedItems(state: RelatedVideosState, open: (Video) -> Unit) {

@@ -60,7 +60,11 @@ open class PlaybackActivity : ComponentActivity() {
         }
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         if (!engine.pipPresentation && videoVisible && engine.fullScreen) {
-            requestedOrientation = if (engine.player.videoSize.height > engine.player.videoSize.width) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            requestedOrientation = when (fullscreenPortraitLock(resources.configuration.smallestScreenWidthDp, engine.player.videoSize.width, engine.player.videoSize.height)) {
+                true -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                false -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                null -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
             insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             insets.hide(WindowInsetsCompat.Type.systemBars())
         } else if (!engine.pipPresentation) {

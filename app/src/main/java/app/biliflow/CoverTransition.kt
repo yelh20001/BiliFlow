@@ -118,13 +118,13 @@ private class FlightCoverShape(
         val topCornerPx = with(density) { flight.topCornerDp.dp.toPx() }
         val bottomCornerPx = with(density) { flight.bottomCornerDp.dp.toPx() }
 
-        // Keep the measured destination opaque even while the detail page itself fades in.
+        // Smoothly bring in the black player backdrop as the flying cover arrives.
         target?.let { bounds ->
             Box(
                 Modifier
                     .offset { IntOffset(bounds.left.roundToInt(), bounds.top.roundToInt()) }
                     .size(with(density) { bounds.width.toDp() }, with(density) { bounds.height.toDp() })
-                    .graphicsLayer { alpha = opacity.value }
+                    .graphicsLayer { alpha = (progress.value * 1.5f).coerceIn(0f, 1f) * opacity.value }
                     .background(Color.Black)
                     .testTag("cover_target_black")
             )

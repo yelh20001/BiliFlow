@@ -18,15 +18,15 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
 data class AuthorIdentity(val id: Long, val face: String)
-suspend fun BiliApi.videoAuthor(video: Video): AuthorIdentity {
-    if (video.authorFace.isNotBlank()) return AuthorIdentity(video.authorId, video.authorFace)
+suspend fun BiliApi.videoAuthor(video: Video): AuthorIdentity = withContext(Dispatchers.IO) {
+    if (video.authorFace.isNotBlank()) return@withContext AuthorIdentity(video.authorId, video.authorFace)
     if (video.authorId > 0) try {
         val card = get("/x/web-interface/card", mapOf("mid" to "${video.authorId}")).getJSONObject("card")
         val face = secureUrl(card.optString("face"))
-        if (face.isNotBlank()) return AuthorIdentity(video.authorId, face)
+        if (face.isNotBlank()) return@withContext AuthorIdentity(video.authorId, face)
     } catch (e: CancellationException) { throw e } catch (_: Exception) { }
     val detail = detail(video.id)
-    return AuthorIdentity(detail.authorId, detail.authorFace)
+    AuthorIdentity(detail.authorId, detail.authorFace)
 }
 
 /** Only visible cards request missing avatars. Deduplicate by author, bound memory and network fan-out. */
@@ -75,12 +75,15 @@ val LocalAuthorAvatars = staticCompositionLocalOf<AuthorAvatars?> { null }
         state?.value.orEmpty()
     }
     val context = LocalContext.current
-    val request = remember(context, face) {
-        face.takeIf { it.isNotBlank() }?.let {
+    val thumbFace = remember(face) { biliThumbUrl(face, 96, 96) }
+    val request = remember(context, thumbFace) {
+        thumbFace.takeIf { it.isNotBlank() }?.let {
             ImageRequest.Builder(context)
                 .data(it)
-                .size(128, 128)
+                .size(96, 96)
                 .precision(Precision.INEXACT)
+                .allowRgb565(true)
+                .crossfade(false)
                 .build()
         }
     }
