@@ -430,22 +430,27 @@ fun LazyListScope.commentItems(
                 .padding(horizontal = outerHorizontal, vertical = 2.dp)
                 .then(
                     if (everExpanded) {
-                        Modifier.drawBehind {
-                            val p = expandProgressProvider().coerceIn(0f, 1f)
-                            if (p > 0.01f) {
-                                val r = 22.dp.toPx() * kotlin.math.sqrt(p)
-                                val cr = CornerRadius(r, r)
-                                drawRoundRect(
-                                    color = targetBg.copy(alpha = targetBg.alpha * p),
-                                    cornerRadius = cr
-                                )
-                                drawRoundRect(
-                                    color = if (liquid) Color.White.copy(alpha = 0.14f * p) else targetBorder.copy(alpha = 0.28f * p),
-                                    cornerRadius = cr,
-                                    style = Stroke(width = 0.65.dp.toPx())
-                                )
+                        Modifier
+                            .graphicsLayer {
+                                shape = RoundedCornerShape(22.dp)
+                                clip = true
                             }
-                        }
+                            .drawBehind {
+                                val p = expandProgressProvider().coerceIn(0f, 1f)
+                                if (p > 0.01f) {
+                                    val r = 22.dp.toPx()
+                                    val cr = CornerRadius(r, r)
+                                    drawRoundRect(
+                                        color = targetBg.copy(alpha = targetBg.alpha * p),
+                                        cornerRadius = cr
+                                    )
+                                    drawRoundRect(
+                                        color = if (liquid) Color.White.copy(alpha = 0.14f * p) else targetBorder.copy(alpha = 0.28f * p),
+                                        cornerRadius = cr,
+                                        style = Stroke(width = 0.65.dp.toPx())
+                                    )
+                                }
+                            }
                     } else Modifier
                 )
         ) {
@@ -672,6 +677,7 @@ fun LazyListScope.commentItems(
     Box(
         Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
             .then(
                 if (rowClick != null) Modifier.clickable(
                     onClick = {

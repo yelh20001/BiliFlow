@@ -116,11 +116,24 @@ enum class UiStyle(val preference: String, val title: String) {
     val usesGlass: Boolean get() = this != Classic
 }
 
+enum class GlassBlurType(val preference: String, val title: String, val subtitle: String) {
+    Gaussian("gaussian", "高斯柔雾", "均匀柔滑的经典高斯模糊"),
+    Bokeh("bokeh", "电影散景", "高光微光斑化的六边形散景"),
+    Frosted("frosted", "磨砂微晶", "细腻蚀刻玻璃质感的微晶扩散"),
+    Radial("radial", "透镜径向", "中心通透、边缘渐柔的光学透镜");
+}
+
+fun parseGlassBlurType(value: String): GlassBlurType =
+    GlassBlurType.entries.firstOrNull { it.preference == value } ?: GlassBlurType.Gaussian
+
 @Immutable
 data class GlassConfig(
     val transparency: Float = 0.56f,
     val blurDp: Float = 2f,
-    val refraction: Float = 0.82f
+    val refraction: Float = 0.82f,
+    val opticalColor: Boolean = true,
+    val blurType: GlassBlurType = GlassBlurType.Gaussian,
+    val pillWidthScale: Float = 0.86f
 )
 
 val LocalUiStyle = staticCompositionLocalOf { UiStyle.Liquid }
@@ -252,12 +265,16 @@ uniform float edgeRefractionWidth;
 uniform float refractionAmount;
 uniform float dispersion;
 uniform float chromaMult;
+uniform float opticalColor;
+uniform float blurMode;
+uniform float blurRadiusPx;
 uniform float2 touchPos;
 uniform float touchAlpha;
 uniform float rippleProgress;
 uniform float4 dropletRect;
 uniform float dropletAlpha;
 uniform float2 lensScale;
+uniform float archAmount;
 
 float smootherstep(float x) {
     float t = clamp(x, 0.0, 1.0);
@@ -277,6 +294,119 @@ float2 sdNormal(float2 p, float2 halfSize, float r) {
     return sign(p) * (len > 0.001 ? corner / len : axis);
 }
 
+float dropletExponent(float2 ab) {
+    float aspect = max(ab.x, ab.y) / max(min(ab.x, ab.y), 1.0);
+    return clamp(2.12 + (aspect - 1.0) * 0.28, 2.15, 2.55);
+}
+
+float sdSuperellipse(float2 p, float2 ab, float n) {
+    float2 safeAb = max(ab, float2(1.0));
+    float2 q = abs(p) / safeAb;
+    float qx = pow(max(q.x, 1e-5), n);
+    float qy = pow(max(q.y, 1e-5), n);
+    float s = qx + qy;
+    float f = pow(s, 1.0 / n);
+    float gx = (qx / max(q.x, 1e-5)) / safeAb.x;
+    float gy = (qy / max(q.y, 1e-5)) / safeAb.y;
+    float gradLen = pow(s, (1.0 - n) / n) * length(float2(gx, gy));
+    return (f - 1.0) / max(gradLen, 1e-5);
+}
+
+float2 sdSuperellipseNormal(float2 p, float2 ab, float n) {
+    float2 safeAb = max(ab, float2(1.0));
+    float2 q = abs(p) / safeAb;
+    float2 g = float2(
+        pow(max(q.x, 1e-5), n - 1.0) / safeAb.x,
+        pow(max(q.y, 1e-5), n - 1.0) / safeAb.y
+    );
+    float len = length(g);
+    float2 dir = len > 1e-5 ? (g / len) : float2(0.0, 1.0);
+    return float2(p.x < 0.0 ? -dir.x : dir.x, p.y < 0.0 ? -dir.y : dir.y);
+}
+
+float hash21(float2 p) {
+    float2 q = fract(p * float2(123.34, 456.21));
+    q += dot(q, q + 45.32);
+    return fract(q.x * q.y);
+}
+
+half4 sampleGlassBlur(float2 basePos, float2 p, float2 halfSize, float2 minC, float2 maxC) {
+    if (blurMode < 0.5) {
+        return content.eval(clamp(basePos, minC, maxC));
+    }
+    if (blurMode < 1.5) {
+        // 1: Cinematic hexagonal Bokeh disc (bright highlights weight higher to form soft bokeh discs)
+        float rad = clamp(blurRadiusPx * 0.48, 2.2, 10.5);
+        half4 c0 = content.eval(clamp(basePos, minC, maxC));
+        if (c0.a <= 0.001) return half4(0.0);
+        half3 acc = (c0.rgb / c0.a) * half(1.0);
+        half wSum = half(1.0);
+        half aAcc = c0.a;
+        float2 d0 = float2(1.0, 0.0) * rad;
+        float2 d1 = float2(0.5, 0.866) * rad;
+        float2 d2 = float2(-0.5, 0.866) * rad;
+        half4 s1 = content.eval(clamp(basePos + d0, minC, maxC));
+        half4 s2 = content.eval(clamp(basePos - d0, minC, maxC));
+        half4 s3 = content.eval(clamp(basePos + d1, minC, maxC));
+        half4 s4 = content.eval(clamp(basePos - d1, minC, maxC));
+        half4 s5 = content.eval(clamp(basePos + d2, minC, maxC));
+        half4 s6 = content.eval(clamp(basePos - d2, minC, maxC));
+        half3 rgb1 = s1.a > 0.001 ? s1.rgb / s1.a : acc;
+        half3 rgb2 = s2.a > 0.001 ? s2.rgb / s2.a : acc;
+        half3 rgb3 = s3.a > 0.001 ? s3.rgb / s3.a : acc;
+        half3 rgb4 = s4.a > 0.001 ? s4.rgb / s4.a : acc;
+        half3 rgb5 = s5.a > 0.001 ? s5.rgb / s5.a : acc;
+        half3 rgb6 = s6.a > 0.001 ? s6.rgb / s6.a : acc;
+        half l1 = dot(rgb1, half3(0.299, 0.587, 0.114));
+        half l2 = dot(rgb2, half3(0.299, 0.587, 0.114));
+        half l3 = dot(rgb3, half3(0.299, 0.587, 0.114));
+        half l4 = dot(rgb4, half3(0.299, 0.587, 0.114));
+        half l5 = dot(rgb5, half3(0.299, 0.587, 0.114));
+        half l6 = dot(rgb6, half3(0.299, 0.587, 0.114));
+        half w1 = half(0.85) + l1 * l1 * half(1.65);
+        half w2 = half(0.85) + l2 * l2 * half(1.65);
+        half w3 = half(0.85) + l3 * l3 * half(1.65);
+        half w4 = half(0.85) + l4 * l4 * half(1.65);
+        half w5 = half(0.85) + l5 * l5 * half(1.65);
+        half w6 = half(0.85) + l6 * l6 * half(1.65);
+        acc += rgb1 * w1 + rgb2 * w2 + rgb3 * w3 + rgb4 * w4 + rgb5 * w5 + rgb6 * w6;
+        wSum += w1 + w2 + w3 + w4 + w5 + w6;
+        half outA = max(aAcc, max(max(s1.a, s2.a), max(s3.a, s4.a)));
+        return half4((acc / wSum) * outA, outA);
+    }
+    if (blurMode < 2.5) {
+        // 2: Micro-crystal Frosted etched glass diffusion
+        float amp = clamp(blurRadiusPx * 0.34, 1.8, 6.5);
+        float h1 = hash21(floor(basePos * 0.75)) * 6.28318;
+        float h2 = hash21(floor(basePos * 0.75) + float2(17.3, 31.7));
+        float2 j1 = float2(cos(h1), sin(h1)) * amp;
+        float2 j2 = float2(-sin(h1), cos(h1)) * (amp * 0.65);
+        half4 s0 = content.eval(clamp(basePos, minC, maxC));
+        half4 s1 = content.eval(clamp(basePos + j1, minC, maxC));
+        half4 s2 = content.eval(clamp(basePos - j2, minC, maxC));
+        half4 avg = s0 * half(0.40) + s1 * half(0.32) + s2 * half(0.28);
+        if (avg.a <= 0.001) return half4(0.0);
+        half3 rgb = avg.rgb / avg.a;
+        half grain = half((h2 - 0.5) * 0.032);
+        rgb = clamp(rgb + half3(grain), half3(0.0), half3(1.0));
+        return half4(rgb * avg.a, avg.a);
+    }
+    // 3: Optical Radial lens blur (crystal clear center, smoothly softening toward curved periphery)
+    float2 normP = p / max(halfSize, float2(1.0));
+    float radNorm = clamp(length(normP), 0.0, 1.0);
+    float stepLen = radNorm * radNorm * clamp(blurRadiusPx * 0.62, 2.5, 13.0);
+    if (stepLen < 0.6) {
+        return content.eval(clamp(basePos, minC, maxC));
+    }
+    float2 rDir = radNorm > 0.001 ? normalize(p) : float2(1.0, 0.0);
+    half4 c0 = content.eval(clamp(basePos, minC, maxC));
+    half4 c1 = content.eval(clamp(basePos + rDir * stepLen, minC, maxC));
+    half4 c2 = content.eval(clamp(basePos - rDir * stepLen, minC, maxC));
+    half4 c3 = content.eval(clamp(basePos + rDir * (stepLen * 0.5), minC, maxC));
+    half4 c4 = content.eval(clamp(basePos - rDir * (stepLen * 0.5), minC, maxC));
+    return c0 * half(0.28) + (c3 + c4) * half(0.22) + (c1 + c2) * half(0.14);
+}
+
 half4 main(float2 coord) {
     float2 boxCenter = size * 0.5;
     float2 effScale = clamp(lensScale, float2(0.2), float2(1.5));
@@ -285,6 +415,11 @@ half4 main(float2 coord) {
     float r = min(cornerRadius * minScale, min(halfSize.x, halfSize.y));
     float2 p = coord - boxCenter;
     float sd = sdRoundedRect(p, halfSize, r);
+    float arch = clamp(archAmount, 0.0, 1.0);
+    if (arch > 0.001) {
+        float nExp = dropletExponent(halfSize);
+        sd = mix(sd, sdSuperellipse(p, halfSize, nExp), arch);
+    }
     if (sd > 1.0) return half4(0.0);
     half edgeMask = half(1.0 - smoothstep(-0.75, 0.75, sd));
 
@@ -298,6 +433,12 @@ half4 main(float2 coord) {
     float profile = meniscus * (1.0 - t * t);
 
     float2 n = sdNormal(p, halfSize, r);
+    if (arch > 0.001) {
+        float nExp = dropletExponent(halfSize);
+        float2 blendedN = mix(n, sdSuperellipseNormal(p, halfSize, nExp), arch);
+        float nLen = length(blendedN);
+        n = nLen > 1e-4 ? (blendedN / nLen) : n;
+    }
     float bend = min(refractionAmount * minScale, min(halfSize.x, halfSize.y) * 1.15);
     float2 offset = -n * profile * bend;
 
@@ -334,13 +475,23 @@ half4 main(float2 coord) {
         float2 dHalf = dropletRect.zw * effScale;
         float2 dp = coord - dCenter;
         float dR = min(dHalf.x, dHalf.y);
+        float dArch = clamp((dropletAlpha - 0.22) / 0.78, 0.0, 1.0);
+        float dNExp = dropletExponent(dHalf);
         float dSd = sdRoundedRect(dp, dHalf, dR);
+        if (dArch > 0.001) {
+            dSd = mix(dSd, sdSuperellipse(dp, dHalf, dNExp), dArch);
+        }
         if (dSd < 2.0) {
             float inside = smootherstep(clamp((-dSd + 1.0) / 3.0, 0.0, 1.0));
             float dEdge = max(-dSd, 0.0);
             float dT = clamp(dEdge / max(dR * 0.42, 1.0), 0.0, 1.0);
             float dU = 1.0 - dT;
             float2 dn = sdNormal(dp, dHalf, dR);
+            if (dArch > 0.001) {
+                float2 dBlended = mix(dn, sdSuperellipseNormal(dp, dHalf, dNExp), dArch);
+                float dLen = length(dBlended);
+                dn = dLen > 1e-4 ? (dBlended / dLen) : dn;
+            }
             // Tight meniscus edge bend + gentle center magnification
             float dMeniscus = dU * dU * (0.40 + 0.90 * dU);
             float2 lensOffset = -dp * (0.095 * (1.0 - dMeniscus * 0.45)) - dn * (dMeniscus * min(bend, dR * 0.95) * 0.72);
@@ -354,19 +505,25 @@ half4 main(float2 coord) {
     float2 maxC = size - minC;
     float offsetSq = dot(offset, offset);
     float lip = u * u * clamp((refractionAmount * minScale) / max(w * 0.9, 1.0), 0.0, 1.0);
-    // Fast-path: flat crystal interior needs only 1 texture fetch instead of 5-7!
-    if (offsetSq < 0.0025 && lip <= 0.002) {
+    // Fast-path: flat crystal interior needs only 1 texture fetch when using standard Gaussian blur!
+    if (offsetSq < 0.0025 && lip <= 0.002 && blurMode < 0.5) {
         half4 direct = content.eval(clamp(coord, minC, maxC));
         if (direct.a <= 0.001) return half4(0.0);
         half3 drgb = direct.rgb / direct.a;
-        half dluma = dot(drgb, half3(0.299, 0.587, 0.114));
-        drgb = mix(half3(dluma), drgb, half(chromaMult));
+        if (opticalColor > 0.001) {
+            half3 dlin = drgb * drgb;
+            half dlinLuma = dot(dlin, half3(0.2126, 0.7152, 0.0722));
+            dlin = mix(half3(dlinLuma), dlin, half(chromaMult));
+            // Subtle optical glass slab depth (Beer-Lambert slight contrast richness)
+            dlin = pow(max(dlin, half3(0.0001)), half3(1.03));
+            drgb = sqrt(clamp(dlin, half3(0.0), half3(1.0)));
+        }
         half outA = direct.a * edgeMask;
         return half4(clamp(drgb, half3(0.0), half3(1.0)) * outA, outA);
     }
 
     float2 center = clamp(coord + offset, minC, maxC);
-    half4 green = content.eval(center);
+    half4 green = sampleGlassBlur(center, p, halfSize, minC, maxC);
     if (green.a <= 0.001) return half4(0.0);
     half3 rgb = green.rgb / green.a;
     // Only split R/B channels when chromatic separation exceeds ~0.28px (smooth transition, saves subpixel fetches)
@@ -386,13 +543,45 @@ half4 main(float2 coord) {
         if (scatter.a > 0.001) {
             half3 srgb = scatter.rgb / scatter.a;
             rgb = mix(rgb, srgb, half(0.50 * lip));
-            half scatterLuma = dot(srgb, half3(0.299, 0.587, 0.114));
-            rgb += half3(scatterLuma * half(0.09 * lip * u));
+            if (opticalColor > 0.001) {
+                half scatterLuma = dot(srgb, half3(0.299, 0.587, 0.114));
+                rgb += half3(scatterLuma * half(0.09 * lip * u));
+            }
         }
     }
 
-    half luma = dot(rgb, half3(0.299, 0.587, 0.114));
-    rgb = mix(half3(luma), rgb, half(chromaMult));
+    if (opticalColor > 0.001) {
+        // Physical optical color & radiance response in approximate linear display light:
+        // 1. Beer-Lambert longer optical path through curved rim -> deeper, richer midtones
+        // 2. Caustic ray convergence + Schlick Fresnel (n ~ 1.5, R0 = 0.04) -> luminous lift proportional to actual scene light
+        // 3. Adaptive chromatic vibrancy + soft display highlight roll-off -> vivid refracted hues without white clipping
+        half3 lin = clamp(rgb, half3(0.0), half3(1.0));
+        lin = lin * lin;
+        float bendNorm = clamp(sqrt(offsetSq) / max(w * 1.1, 1.0), 0.0, 1.0);
+        float rimFactor = clamp(max(lip, bendNorm * 0.72), 0.0, 1.0);
+        // Beer-Lambert path-length deepening
+        lin = pow(max(lin, half3(0.0001)), half3(1.0 + 0.14 * rimFactor));
+        // Schlick Fresnel grazing factor + subtle overhead directional caustic convergence
+        float cosTheta = clamp(1.0 - u, 0.0, 1.0);
+        float omc = 1.0 - cosTheta;
+        float omc2 = omc * omc;
+        float fresnel = 0.04 + 0.96 * (omc2 * omc2 * omc);
+        float topBias = clamp(dot(-n, float2(0.0, 1.0)) * 0.5 + 0.5, 0.0, 1.0);
+        half linLuma = dot(lin, half3(0.2126, 0.7152, 0.0722));
+        float lightGate = smoothstep(0.015, 0.42, float(linLuma));
+        float causticGain = 1.0 + rimFactor * (0.18 + 0.24 * fresnel * (0.45 + 0.55 * topBias)) * lightGate;
+        lin *= half(causticGain);
+        // Adaptive perceptual vibrancy boost (stronger in refracted rim, protects already-saturated hues)
+        half maxC = max(lin.r, max(lin.g, lin.b));
+        half minChan = min(lin.r, min(lin.g, lin.b));
+        half sat = (maxC - minChan) / max(maxC, half(0.001));
+        half newLuma = dot(lin, half3(0.2126, 0.7152, 0.0722));
+        float vib = float(chromaMult) + 0.34 * rimFactor * (1.0 - 0.35 * float(sat));
+        lin = max(mix(half3(newLuma), lin, half(vib)), half3(0.0));
+        // Display highlight roll-off so converged light stays saturated & jewel-like instead of clipping flat white
+        lin = lin / (half3(1.0) + max(lin - half3(0.82), half3(0.0)) * half(0.45));
+        rgb = sqrt(clamp(lin, half3(0.0), half3(1.0)));
+    }
     half outA = green.a * edgeMask;
     return half4(clamp(rgb, half3(0.0), half3(1.0)) * outA, outA);
 }
@@ -470,6 +659,9 @@ private fun buildOpticalRenderEffect(
     refractionAmountPx: Float,
     dispersion: Float,
     chromaMult: Float,
+    opticalColor: Float,
+    blurMode: Float,
+    blurRadiusPx: Float,
     touchPos: Offset,
     touchAlpha: Float,
     rippleProgress: Float,
@@ -477,7 +669,8 @@ private fun buildOpticalRenderEffect(
     dropletAlpha: Float,
     lensScaleX: Float = 1f,
     lensScaleY: Float = 1f,
-    preBlurPx: Float = 0f
+    preBlurPx: Float = 0f,
+    archAmount: Float = 0f
 ): androidx.compose.ui.graphics.RenderEffect {
     shader.setFloatUniform("size", size.width.toFloat(), size.height.toFloat())
     shader.setFloatUniform("cornerRadius", cornerRadiusPx)
@@ -485,12 +678,16 @@ private fun buildOpticalRenderEffect(
     shader.setFloatUniform("refractionAmount", refractionAmountPx)
     shader.setFloatUniform("dispersion", dispersion)
     shader.setFloatUniform("chromaMult", chromaMult)
+    shader.setFloatUniform("opticalColor", opticalColor)
+    shader.setFloatUniform("blurMode", blurMode)
+    shader.setFloatUniform("blurRadiusPx", blurRadiusPx)
     shader.setFloatUniform("touchPos", touchPos.x, touchPos.y)
     shader.setFloatUniform("touchAlpha", touchAlpha)
     shader.setFloatUniform("rippleProgress", rippleProgress)
     shader.setFloatUniform("dropletRect", dropletRect.center.x, dropletRect.center.y, dropletRect.width / 2f, dropletRect.height / 2f)
     shader.setFloatUniform("dropletAlpha", dropletAlpha)
     shader.setFloatUniform("lensScale", lensScaleX, lensScaleY)
+    shader.setFloatUniform("archAmount", archAmount.coerceIn(0f, 1f))
     val shaderEffect = RenderEffect.createRuntimeShaderEffect(shader, "content")
     val combined = if (preBlurPx > 0.5f) {
         val blurEffect = RenderEffect.createBlurEffect(preBlurPx, preBlurPx, android.graphics.Shader.TileMode.CLAMP)
@@ -524,7 +721,8 @@ fun Modifier.liquidOpticalRefraction(
     haze: HazeState? = null,
     lensScaleX: (() -> Float)? = null,
     lensScaleY: (() -> Float)? = null,
-    effectEnabled: (() -> Boolean)? = null
+    effectEnabled: (() -> Boolean)? = null,
+    archAmount: (() -> Float)? = null
 ): Modifier = composed {
     if (Build.VERSION.SDK_INT < 33 || config.refraction <= 0.01f) {
         return@composed if (clipShape === RectangleShape) this else this.clip(clipShape)
@@ -538,7 +736,10 @@ fun Modifier.liquidOpticalRefraction(
     val bezelPx = with(density) { bezelWidth.toPx() } * 0.48f
     val amountPx = with(density) { maxDisplacement.toPx() } * config.refraction.coerceIn(0f, 1f) * 1.75f
     val disp = 0.045f * config.refraction.coerceIn(0f, 1f) * dispersionScale.coerceIn(0f, 8f)
-    val chroma = if (dark) 1.12f else 1.18f
+    val opticalColorFlag = if (config.opticalColor) 1f else 0f
+    val blurModeFlag = config.blurType.ordinal.toFloat()
+    val blurRadiusPxVal = with(density) { config.blurDp.coerceIn(2f, 32f).dp.toPx() }
+    val chroma = if (!config.opticalColor) 1f else if (dark) 1.14f else 1.20f
     val cache = remember(shader) { object {
         var w = -1
         var h = -1
@@ -546,6 +747,9 @@ fun Modifier.liquidOpticalRefraction(
         var bezel = -1f
         var amount = -1f
         var disp = -1f
+        var opticalColor = -1f
+        var blurMode = -1f
+        var blurRadius = -1f
         var preBlur = -1f
         var tx = 0f
         var ty = 0f
@@ -558,6 +762,7 @@ fun Modifier.liquidOpticalRefraction(
         var da = -1f
         var lsx = -1f
         var lsy = -1f
+        var arch = -1f
         var areaCount = -1
         var isDark = false
         var effect: androidx.compose.ui.graphics.RenderEffect? = null
@@ -568,6 +773,9 @@ fun Modifier.liquidOpticalRefraction(
         var poolKeyCorner = -1f
         var poolKeyAmount = -1f
         var poolKeyDisp = -1f
+        var poolKeyOpticalColor = -1f
+        var poolKeyBlurMode = -1f
+        var poolKeyBlurRadius = -1f
         var poolKeyPreBlur = -1f
         var poolKeyDark = false
     } }
@@ -590,15 +798,20 @@ fun Modifier.liquidOpticalRefraction(
                 // eliminates per-frame SkImageFilter DAG rebuilds during scroll-time scaling!
                 val sxBucket = (rawSx * 100f).roundToInt()
                 val syBucket = (rawSy * 100f).roundToInt()
+                val rawArch = (archAmount?.invoke() ?: 0f).coerceIn(0f, 1f)
+                val archBucket = (rawArch * 20f).roundToInt()
                 val qSx = sxBucket / 100f
                 val qSy = syBucket / 100f
+                val qArch = archBucket / 20f
                 val staticOverlay = quantizedAlpha == 0f && quantizedRipple == 0f && quantizedDropletAlpha == 0f
                 val areaCount = haze?.areas?.size ?: -1
                 val areaChanged = cache.areaCount != areaCount
                 if (staticOverlay &&
                     (cache.poolKeyW != mw || cache.poolKeyH != mh ||
                         cache.poolKeyCorner != cornerPx || cache.poolKeyAmount != amountPx ||
-                        cache.poolKeyDisp != disp || cache.poolKeyPreBlur != preBlurPx ||
+                        cache.poolKeyDisp != disp || cache.poolKeyOpticalColor != opticalColorFlag ||
+                        cache.poolKeyBlurMode != blurModeFlag || cache.poolKeyBlurRadius != blurRadiusPxVal ||
+                        cache.poolKeyPreBlur != preBlurPx ||
                         cache.poolKeyDark != dark)
                 ) {
                     cache.scaleEffectPool.clear()
@@ -607,6 +820,9 @@ fun Modifier.liquidOpticalRefraction(
                     cache.poolKeyCorner = cornerPx
                     cache.poolKeyAmount = amountPx
                     cache.poolKeyDisp = disp
+                    cache.poolKeyOpticalColor = opticalColorFlag
+                    cache.poolKeyBlurMode = blurModeFlag
+                    cache.poolKeyBlurRadius = blurRadiusPxVal
                     cache.poolKeyPreBlur = preBlurPx
                     cache.poolKeyDark = dark
                 }
@@ -618,6 +834,9 @@ fun Modifier.liquidOpticalRefraction(
                     cache.bezel != bezelPx ||
                     cache.amount != amountPx ||
                     cache.disp != disp ||
+                    cache.opticalColor != opticalColorFlag ||
+                    cache.blurMode != blurModeFlag ||
+                    cache.blurRadius != blurRadiusPxVal ||
                     cache.preBlur != preBlurPx ||
                     cache.ta != quantizedAlpha ||
                     cache.tx != activeTouch.x ||
@@ -630,6 +849,7 @@ fun Modifier.liquidOpticalRefraction(
                     cache.db != activeDroplet.bottom ||
                     cache.lsx != qSx ||
                     cache.lsy != qSy ||
+                    cache.arch != qArch ||
                     cache.isDark != dark
                 ) {
                     cache.w = mw
@@ -638,6 +858,9 @@ fun Modifier.liquidOpticalRefraction(
                     cache.bezel = bezelPx
                     cache.amount = amountPx
                     cache.disp = disp
+                    cache.opticalColor = opticalColorFlag
+                    cache.blurMode = blurModeFlag
+                    cache.blurRadius = blurRadiusPxVal
                     cache.preBlur = preBlurPx
                     cache.ta = quantizedAlpha
                     cache.tx = activeTouch.x
@@ -650,9 +873,10 @@ fun Modifier.liquidOpticalRefraction(
                     cache.db = activeDroplet.bottom
                     cache.lsx = qSx
                     cache.lsy = qSy
+                    cache.arch = qArch
                     cache.areaCount = areaCount
                     cache.isDark = dark
-                    val poolKey = (sxBucket shl 10) xor syBucket
+                    val poolKey = (sxBucket shl 16) xor (syBucket shl 6) xor archBucket
                     val pooled = if (staticOverlay && !areaChanged) cache.scaleEffectPool[poolKey] else null
                     cache.effect = pooled ?: buildOpticalRenderEffect(
                         shader = shader,
@@ -662,6 +886,9 @@ fun Modifier.liquidOpticalRefraction(
                         refractionAmountPx = amountPx,
                         dispersion = disp,
                         chromaMult = chroma,
+                        opticalColor = opticalColorFlag,
+                        blurMode = blurModeFlag,
+                        blurRadiusPx = blurRadiusPxVal,
                         touchPos = activeTouch,
                         touchAlpha = quantizedAlpha,
                         rippleProgress = quantizedRipple,
@@ -669,7 +896,8 @@ fun Modifier.liquidOpticalRefraction(
                         dropletAlpha = quantizedDropletAlpha,
                         lensScaleX = qSx,
                         lensScaleY = qSy,
-                        preBlurPx = preBlurPx
+                        preBlurPx = preBlurPx,
+                        archAmount = qArch
                     ).also { created ->
                         if (staticOverlay) {
                             if (cache.scaleEffectPool.size >= 36) cache.scaleEffectPool.clear()
@@ -745,10 +973,16 @@ fun liquidGlassStyle(config: GlassConfig = LocalGlassConfig.current): HazeStyle 
     val base = MaterialTheme.colorScheme.surface
     val tintAlpha = (1f - config.transparency).coerceIn(0.04f, 0.80f)
     val fallbackAlpha = (tintAlpha + 0.56f).coerceAtMost(0.92f)
+    val blurMult = when (config.blurType) {
+        GlassBlurType.Gaussian -> 1.0f
+        GlassBlurType.Bokeh -> 0.65f
+        GlassBlurType.Frosted -> 1.18f
+        GlassBlurType.Radial -> 0.72f
+    }
     return HazeStyle(
         backgroundColor = base,
         tint = HazeTint(base.copy(alpha = tintAlpha)),
-        blurRadius = config.blurDp.coerceIn(2f, 32f).dp,
+        blurRadius = (config.blurDp.coerceIn(2f, 32f) * blurMult).coerceIn(2f, 36f).dp,
         noiseFactor = 0f,
         fallbackTint = HazeTint(base.copy(alpha = fallbackAlpha))
     )
@@ -1094,7 +1328,7 @@ fun OolongFloatingOverlayTopBar(
             LiquidGlassCircleButton(
                 onClick = onBack,
                 haze = haze,
-                size = 42.dp,
+                size = 44.dp,
                 modifier = Modifier.align(Alignment.CenterStart)
             ) {
                 InterfaceIcon(Icons.AutoMirrored.Rounded.ArrowBack, backDescription, Modifier.size(20.dp))
@@ -1224,7 +1458,8 @@ internal fun UnifiedSlidingDroplet(
     flashTouchPoint: Offset = Offset.Unspecified,
     flashCancel: Boolean = false,
     maxScaleX: Float = 1.24f,
-    maxScaleY: Float = 1.32f,
+    maxScaleY: Float = 1.34f,
+    archAmount: () -> Float = { glassAlpha().coerceIn(0f, 1f) },
     modifier: Modifier = Modifier
 ) {
     val liquid = isLiquidStyle()
@@ -1239,6 +1474,26 @@ internal fun UnifiedSlidingDroplet(
     val boxH = baseHeight * maxScaleY
     val gpuScaleX: () -> Float = { (scaleX() / maxScaleX).coerceIn(0.35f, 1f) }
     val gpuScaleY: () -> Float = { (scaleY() / maxScaleY).coerceIn(0.35f, 1f) }
+    val dropletPath = remember { Path() }
+    val flashShape = remember(gpuScaleX, gpuScaleY, archAmount) {
+        GenericShape { size, _ ->
+            val rawSx = gpuScaleX().coerceIn(0.25f, 1.5f)
+            val rawSy = gpuScaleY().coerceIn(0.25f, 1.5f)
+            val qSx = (rawSx * 100f).roundToInt() / 100f
+            val qSy = (rawSy * 100f).roundToInt() / 100f
+            val qArch = (archAmount().coerceIn(0f, 1f) * 20f).roundToInt() / 20f
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.5f
+            val hw = cx * qSx
+            val hh = cy * qSy
+            if (qArch > 0.01f) {
+                fillArchedDropletPath(this, cx, cy, hw, hh, qArch)
+            } else {
+                val r = minOf(hw, hh)
+                addRoundRect(RoundRect(cx - hw, cy - hh, cx + hw, cy + hh, CornerRadius(r, r)))
+            }
+        }
+    }
     Layout(
         modifier = modifier,
         content = {
@@ -1262,7 +1517,8 @@ internal fun UnifiedSlidingDroplet(
                                 dispersionScale = 5.2f,
                                 lensScaleX = gpuScaleX,
                                 lensScaleY = gpuScaleY,
-                                effectEnabled = { glassAlpha() > 0.004f }
+                                effectEnabled = { glassAlpha() > 0.004f },
+                                archAmount = archAmount
                             )
                             .hazeEffect(haze, liquidGlassStyle(dropletConfig)) {
                                 inputScale = HazeInputScale.Fixed(0.38f)
@@ -1277,6 +1533,7 @@ internal fun UnifiedSlidingDroplet(
                             val rawSy = gpuScaleY().coerceIn(0.25f, 1.5f)
                             val qSx = (rawSx * 100f).roundToInt() / 100f
                             val qSy = (rawSy * 100f).roundToInt() / 100f
+                            val qArch = (archAmount().coerceIn(0f, 1f) * 20f).roundToInt() / 20f
                             val cx = size.width * 0.5f
                             val cy = size.height * 0.5f
                             val hw = cx * qSx
@@ -1287,33 +1544,46 @@ internal fun UnifiedSlidingDroplet(
                             val corner = CornerRadius(r, r)
                             val ga = if (liquid && haze != null) glassAlpha().coerceIn(0f, 1f) else 0f
                             val fillAlpha = pillFill.alpha * (1f - 0.42f * ga)
-                            if (fillAlpha > 0.002f) {
-                                drawRoundRect(
-                                    color = pillFill.copy(alpha = fillAlpha),
-                                    topLeft = topLeft,
-                                    size = rectSize,
-                                    cornerRadius = corner
-                                )
-                            }
                             val sa = if (liquid) sheenAlpha().coerceIn(0f, 1f) else 0f
+                            val useArch = qArch > 0.01f
+                            if (useArch && (fillAlpha > 0.002f || sa > 0.01f)) {
+                                fillArchedDropletPath(dropletPath, cx, cy, hw, hh, qArch)
+                            }
+                            if (fillAlpha > 0.002f) {
+                                if (useArch) {
+                                    drawPath(path = dropletPath, color = pillFill.copy(alpha = fillAlpha))
+                                } else {
+                                    drawRoundRect(
+                                        color = pillFill.copy(alpha = fillAlpha),
+                                        topLeft = topLeft,
+                                        size = rectSize,
+                                        cornerRadius = corner
+                                    )
+                                }
+                            }
                             if (sa > 0.01f) {
-                                drawRoundRect(
-                                    brush = Brush.verticalGradient(
-                                        0.0f to Color.White.copy(alpha = (if (darkSurface) 0.22f else 0.46f) * sa),
-                                        0.45f to Color.White.copy(alpha = (if (darkSurface) 0.05f else 0.12f) * sa),
-                                        1.0f to Color.White.copy(alpha = (if (darkSurface) 0.12f else 0.26f) * sa),
-                                        startY = topLeft.y,
-                                        endY = topLeft.y + rectSize.height
-                                    ),
-                                    topLeft = topLeft,
-                                    size = rectSize,
-                                    cornerRadius = corner
+                                val sheenBrush = Brush.verticalGradient(
+                                    0.0f to Color.White.copy(alpha = (if (darkSurface) 0.22f else 0.46f) * sa),
+                                    0.45f to Color.White.copy(alpha = (if (darkSurface) 0.05f else 0.12f) * sa),
+                                    1.0f to Color.White.copy(alpha = (if (darkSurface) 0.12f else 0.26f) * sa),
+                                    startY = topLeft.y,
+                                    endY = topLeft.y + rectSize.height
                                 )
+                                if (useArch) {
+                                    drawPath(path = dropletPath, brush = sheenBrush)
+                                } else {
+                                    drawRoundRect(
+                                        brush = sheenBrush,
+                                        topLeft = topLeft,
+                                        size = rectSize,
+                                        cornerRadius = corner
+                                    )
+                                }
                             }
                         }
                         .liquidGlassTouchFlash(
                             pressed = pressedFlash,
-                            shape = CircleShape,
+                            shape = flashShape,
                             glowStrength = 1.05f,
                             touchPoint = flashTouchPoint,
                             cancel = flashCancel
@@ -1333,6 +1603,64 @@ internal fun UnifiedSlidingDroplet(
             placeable.place(x, y)
         }
     }
+}
+
+/**
+ * Builds the exact arched superellipse-blended contour matching [OOLONG_OPTICAL_GLASS_AGSL]
+ * so the pressed sliding droplet has a gentle, organic curvature across top and bottom edges
+ * instead of a dead-flat stadium top.
+ */
+private fun fillArchedDropletPath(
+    path: Path,
+    cx: Float,
+    cy: Float,
+    hw: Float,
+    hh: Float,
+    arch: Float
+) {
+    path.reset()
+    val a = hw.coerceAtLeast(1f)
+    val b = hh.coerceAtLeast(1f)
+    val aspect = maxOf(a, b) / minOf(a, b).coerceAtLeast(1f)
+    val n = (2.12f + (aspect - 1f) * 0.28f).coerceIn(2.15f, 2.55f).toDouble()
+    val invN = 1.0 / n
+    val flatHalf = (a - b).coerceAtLeast(0f)
+    val steps = 64
+    for (i in 0..steps) {
+        val theta = (2.0 * Math.PI * i) / steps
+        val cosT = kotlin.math.cos(theta)
+        val sinT = kotlin.math.sin(theta)
+        val ac = abs(cosT)
+        val as_ = abs(sinT)
+        val rSuper = 1.0 / (
+            (ac / a).pow(n) + (as_ / b).pow(n)
+        ).coerceAtLeast(1e-9).pow(invN)
+        val rStadium = if (flatHalf <= 0.01f) {
+            minOf(a, b).toDouble()
+        } else if (a >= b) {
+            if (b * ac <= flatHalf * as_) {
+                b / as_.coerceAtLeast(1e-6)
+            } else {
+                val lc = flatHalf * ac
+                val disc = (lc * lc + b * b - flatHalf * flatHalf).coerceAtLeast(0.0)
+                lc + kotlin.math.sqrt(disc)
+            }
+        } else {
+            val vFlat = (b - a).coerceAtLeast(0f)
+            if (a * as_ <= vFlat * ac) {
+                a / ac.coerceAtLeast(1e-6)
+            } else {
+                val ls = vFlat * as_
+                val disc = (ls * ls + a * a - vFlat * vFlat).coerceAtLeast(0.0)
+                ls + kotlin.math.sqrt(disc)
+            }
+        }
+        val r = (rStadium + (rSuper - rStadium) * arch).toFloat()
+        val x = cx + r * cosT.toFloat()
+        val y = cy + r * sinT.toFloat()
+        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    path.close()
 }
 
 /**
@@ -1420,8 +1748,8 @@ fun OolongTopGlassSegmentedCapsule(
     haze: HazeState?,
     modifier: Modifier = Modifier,
     width: Dp = (options.size * 84).dp.coerceIn(148.dp, 260.dp),
-    height: Dp = 46.dp,
-    fontSize: androidx.compose.ui.unit.TextUnit = 15.sp,
+    height: Dp = 44.dp,
+    fontSize: androidx.compose.ui.unit.TextUnit = 14.sp,
     scale: () -> Float = { 1f }
 ) {
     if (options.isEmpty()) return
@@ -1489,7 +1817,7 @@ fun OolongTopGlassSegmentedCapsule(
     )
     // Restrained, balanced droplet expansion that gently exceeds all four sides (top/bottom/left/right) of its host capsule
     val segScaleX = (1f + 0.13f * touchGlow + inertiaStretch).coerceAtLeast(0.84f)
-    val segScaleY = (1f + 0.22f * touchGlow - inertiaStretch * 0.42f).coerceAtLeast(0.82f)
+    val segScaleY = (1f + 0.25f * touchGlow - inertiaStretch * 0.42f).coerceAtLeast(0.82f)
     val animatedIndex by animateFloatAsState(
         targetValue = if (scrubbing) scrubPosition else effectiveSelected.toFloat(),
         animationSpec = if (scrubbing) spring(dampingRatio = 0.88f, stiffness = 860f) else spring(dampingRatio = 0.82f, stiffness = 460f),
@@ -1582,7 +1910,10 @@ fun OolongTopGlassSegmentedCapsule(
                     }
                 }
             },
-        contentModifier = Modifier.height(height).width(width),
+        contentModifier = Modifier.height(height).width(
+            (width.value * config.pillWidthScale.coerceIn(0.74f, 1.05f))
+                .coerceAtLeast(if (options.size <= 2) 134f else options.size * 58f).dp
+        ),
         backdrop = {
             Box(
                 Modifier
@@ -1615,7 +1946,6 @@ fun OolongTopGlassSegmentedCapsule(
     ) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
             val segWidth = maxWidth / options.size
-            val dropletShape = if (touchGlow > 0.04f) LiquidDropletPillShape else CircleShape
             val darkSurface = isDarkSurface()
             val dropletTouchLocal = remember(touchPos, capsuleSize, animatedIndex, options.size) {
                 if (capsuleSize.width <= 2 || capsuleSize.height <= 2 || touchPos == Offset.Zero) Offset.Unspecified
@@ -1722,6 +2052,10 @@ fun OolongTopGlassTitlePill(
 ) {
     val config = LocalGlassConfig.current
     val liquid = isLiquidStyle()
+    val wf = config.pillWidthScale.coerceIn(0.74f, 1.05f)
+    val minPillW = (96f * wf).coerceIn(72f, 108f).dp
+    val maxPillW = (224f * wf).coerceIn(164f, 244f).dp
+    val textHPad = (18f * wf).coerceIn(11f, 22f).dp
     val interactionSource = remember { MutableInteractionSource() }
     val touch = rememberLiquidTouchState()
     val pressure by animateFloatAsState(if (touch.pressed) 1f else 0f, label = "title pressure")
@@ -1737,7 +2071,7 @@ fun OolongTopGlassTitlePill(
                 if (onClick != null) Modifier.clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
                 else Modifier
             ),
-        contentModifier = Modifier.height(46.dp).widthIn(min = 104.dp, max = 230.dp),
+        contentModifier = Modifier.height(44.dp).widthIn(min = minPillW, max = maxPillW),
         backdrop = {
             Box(
                 Modifier
@@ -1746,7 +2080,7 @@ fun OolongTopGlassTitlePill(
                         if (liquid) {
                             Modifier
                                 .liquidOpticalRefraction(
-                                    cornerRadius = 23.dp,
+                                    cornerRadius = 22.dp,
                                     touchPos = touch.position,
                                     touchAlpha = pressure,
                                     rippleProgress = touch.rippleProgress,
@@ -1772,7 +2106,7 @@ fun OolongTopGlassTitlePill(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 20.dp)
+            modifier = Modifier.padding(horizontal = textHPad)
         )
     }
 }
@@ -1879,7 +2213,7 @@ fun LiquidScreenTopBar(
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        LiquidGlassCircleButton(onClick = onBack, size = if (refined) 44.dp else 38.dp) {
+        LiquidGlassCircleButton(onClick = onBack, size = if (refined) 42.dp else 40.dp) {
             InterfaceIcon(Icons.AutoMirrored.Rounded.ArrowBack, backDescription, Modifier.size(20.dp))
         }
         Spacer(Modifier.width(12.dp))
@@ -1980,7 +2314,7 @@ fun LiquidFloatingBottomBar(
     )
     // Balanced droplet expansion that gently surpasses all four edges (top/bottom/left/right) of the 62dp bar
     val pillScaleX = (1f + 0.18f * touchGlow + inertiaStretch).coerceAtLeast(0.84f)
-    val pillScaleY = (1f + 0.21f * touchGlow - inertiaStretch * 0.42f).coerceAtLeast(0.82f)
+    val pillScaleY = (1f + 0.25f * touchGlow - inertiaStretch * 0.42f).coerceAtLeast(0.82f)
     val animatedIndex by animateFloatAsState(
         targetValue = if (scrubbing) scrubPosition else effectiveSelected.toFloat(),
         animationSpec = if (scrubbing) spring(dampingRatio = 0.88f, stiffness = 880f) else spring(dampingRatio = 0.82f, stiffness = 450f),
@@ -2003,11 +2337,13 @@ fun LiquidFloatingBottomBar(
         }
     }
 
+    val wf = config.pillWidthScale.coerceIn(0.74f, 1.05f)
+    val maxBarW = (324f * wf).coerceIn(236f, 344f).dp
     Box(
         modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 34.dp)
+            .padding(horizontal = 24.dp)
             .padding(bottom = 14.dp)
             .height(62.dp),
         contentAlignment = Alignment.BottomCenter
@@ -2091,7 +2427,7 @@ fun LiquidFloatingBottomBar(
                     }
                 },
             contentModifier = Modifier
-                .widthIn(max = 336.dp)
+                .widthIn(max = maxBarW)
                 .fillMaxWidth()
                 .height(62.dp),
             backdrop = {
@@ -2125,7 +2461,6 @@ fun LiquidFloatingBottomBar(
         ) {
             BoxWithConstraints(Modifier.fillMaxSize().padding(4.dp)) {
                 val itemWidth = maxWidth / 4
-                val dropletShape = if (touchGlow > 0.04f) LiquidDropletPillShape else CircleShape
                 val darkSurface = isDarkSurface()
                 val dropletTouchLocal = remember(touchPos, barSize, animatedIndex) {
                     if (barSize.width <= 2 || barSize.height <= 2 || touchPos == Offset.Zero) Offset.Unspecified
@@ -2212,7 +2547,12 @@ fun LiquidFloatingBottomBar(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .size(23.dp)
-                                        .graphicsLayer { scaleX = scale; scaleY = scale }
+                                        .graphicsLayer {
+                                            val cp = compactProgress().coerceIn(0f, 1f)
+                                            val s = scale * (1f + 0.18f * cp)
+                                            scaleX = s
+                                            scaleY = s
+                                        }
                                         .clip(CircleShape)
                                         .border(1.5.dp, ringColor, CircleShape)
                                 )
@@ -2220,20 +2560,44 @@ fun LiquidFloatingBottomBar(
                                 InterfaceIcon(
                                     destination.icon,
                                     null,
-                                    Modifier.size(22.dp).graphicsLayer { scaleX = scale; scaleY = scale },
+                                    Modifier.size(22.dp).graphicsLayer {
+                                        val cp = compactProgress().coerceIn(0f, 1f)
+                                        val s = scale * (1f + 0.18f * cp)
+                                        scaleX = s
+                                        scaleY = s
+                                    },
                                     tint = color,
                                     hdr = active && LocalInterfaceHdr.current
                                 )
                             }
-                            Spacer(Modifier.height(2.dp))
-                            InterfaceLabel(
-                                destination.label,
-                                fontSize = 10.5.sp,
-                                lineHeight = 12.sp,
-                                color = color,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                hdr = active && LocalInterfaceHdr.current
-                            )
+                            Box(
+                                Modifier
+                                    .clipToBounds()
+                                    .layout { measurable, constraints ->
+                                        val placeable = measurable.measure(constraints)
+                                        val cp = compactProgress().coerceIn(0f, 1f)
+                                        val h = (placeable.height * (1f - cp)).roundToInt()
+                                        layout(placeable.width, h) { placeable.placeRelative(0, 0) }
+                                    }
+                                    .graphicsLayer {
+                                        val cp = compactProgress().coerceIn(0f, 1f)
+                                        alpha = (1f - cp * 1.65f).coerceIn(0f, 1f)
+                                        val labelScale = 1f - 0.14f * cp
+                                        scaleX = labelScale
+                                        scaleY = labelScale
+                                        transformOrigin = TransformOrigin(0.5f, 0f)
+                                    }
+                                    .padding(top = 2.dp)
+                            ) {
+                                InterfaceLabel(
+                                    destination.label,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 12.sp,
+                                    color = color,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    hdr = active && LocalInterfaceHdr.current
+                                )
+                            }
                         }
                     }
                 }
@@ -2420,16 +2784,18 @@ fun GlassSettingsDialog(
     transparency: Float,
     blurDp: Float,
     refraction: Float,
+    pillWidthScale: Float = 0.86f,
     onTransparencyChange: (Float) -> Unit,
     onBlurChange: (Float) -> Unit,
     onRefractionChange: (Float) -> Unit,
+    onPillWidthChange: (Float) -> Unit = {},
     onReset: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val previewHaze = remember { HazeState() }
     val previewTouch = rememberLiquidTouchState()
     val previewPressure by animateFloatAsState(if (previewTouch.pressed) 1f else 0f, label = "preview pressure")
-    val previewConfig = GlassConfig(transparency, blurDp, refraction)
+    val previewConfig = GlassConfig(transparency, blurDp, refraction, pillWidthScale = pillWidthScale)
     val pillFill = crystalActivePillColor()
     val presetIndex = when {
         abs(transparency - 0.86f) < 0.04f && abs(blurDp - 8f) < 3f -> 0
@@ -2487,7 +2853,7 @@ fun GlassSettingsDialog(
                     Box(
                         Modifier
                             .padding(horizontal = 16.dp)
-                            .fillMaxWidth()
+                            .fillMaxWidth(pillWidthScale.coerceIn(0.74f, 1f))
                             .height(56.dp)
                             .liquidTouchDeform(previewTouch),
                         contentAlignment = Alignment.Center
@@ -2578,12 +2944,34 @@ fun GlassSettingsDialog(
                 }
                 Slider(value = refraction, onValueChange = onRefractionChange, valueRange = 0f..1f)
 
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("胶囊横向宽度", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text("${(pillWidthScale * 100).roundToInt()}%", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                }
+                Slider(value = pillWidthScale, onValueChange = onPillWidthChange, valueRange = 0.74f..1.05f)
+
                 Spacer(Modifier.height(14.dp))
                 Button(onClick = onDismiss, shape = CircleShape, modifier = Modifier.fillMaxWidth()) {
                     Text("完成")
                 }
             }
         }
+    }
+}
+
+/** Smoothly sampled ambient lighting palette from live video frames (YouTube Ambient Mode). */
+@Immutable
+data class PlayerAmbientColors(
+    val topLeft: Color = Color.Transparent,
+    val topRight: Color = Color.Transparent,
+    val bottomLeft: Color = Color.Transparent,
+    val bottomRight: Color = Color.Transparent,
+    val dominant: Color = Color.Transparent,
+    val active: Boolean = false
+) {
+    companion object {
+        val None = PlayerAmbientColors()
     }
 }
 
@@ -2594,6 +2982,7 @@ internal data class PlayerBackdropFrame(val image: ImageBitmap, val bounds: Rect
 class PlayerBackdropState {
     internal var frame by mutableStateOf<PlayerBackdropFrame?>(null)
     internal var playerWindowBounds by mutableStateOf(Rect.Zero)
+    internal var ambient by mutableStateOf(PlayerAmbientColors.None)
     var drawDanmaku: ((canvas: android.graphics.Canvas, surfaceLeft: Float, surfaceTop: Float, scaleX: Float, scaleY: Float) -> Unit)? = null
 }
 
@@ -2623,11 +3012,18 @@ internal fun PlayerLiveGlassBackdrop(
     val tintAlpha = (1f - config.transparency).coerceIn(0.04f, 0.80f)
     val fallbackAlpha = (tintAlpha + 0.56f).coerceAtMost(0.92f)
     val glassTintBase = Color(0xFF141820)
+    val ambient = backdrop?.ambient ?: PlayerAmbientColors.None
+    val ambientFade = animateFloatAsState(
+        targetValue = if (ambient.active) 1f else 0f,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "player glass ambient fade"
+    )
+    val effectiveTintBase = if (ambient.active) lerp(glassTintBase, ambient.dominant, 0.28f * ambientFade.value) else glassTintBase
     val overlayColor = when {
         highlighted -> MaterialTheme.colorScheme.primary.copy(alpha = (tintAlpha + 0.12f).coerceAtMost(0.84f))
         liquid -> lerp(
-            glassTintBase.copy(alpha = tintAlpha),
-            glassTintBase.copy(alpha = (tintAlpha + 0.22f).coerceAtMost(0.84f)),
+            effectiveTintBase.copy(alpha = tintAlpha),
+            effectiveTintBase.copy(alpha = (tintAlpha + 0.22f).coerceAtMost(0.84f)),
             expansion
         )
         expansion > 0f -> Color(0xFF10141C).copy(alpha = 0.67f)
@@ -2636,8 +3032,8 @@ internal fun PlayerLiveGlassBackdrop(
     val fallback = when {
         highlighted -> MaterialTheme.colorScheme.primary.copy(alpha = fallbackAlpha)
         liquid -> lerp(
-            glassTintBase.copy(alpha = (tintAlpha + 0.24f).coerceAtMost(0.86f)),
-            glassTintBase.copy(alpha = fallbackAlpha),
+            effectiveTintBase.copy(alpha = (tintAlpha + 0.24f).coerceAtMost(0.86f)),
+            effectiveTintBase.copy(alpha = fallbackAlpha),
             expansion
         )
         else -> Color(0xFF161B25).copy(alpha = fallbackAlpha)
@@ -2680,7 +3076,10 @@ internal fun PlayerLiveGlassBackdrop(
                 val surf = frame?.bounds ?: Rect.Zero
                 if (img != null && surf.width > 1f && surf.height > 1f && buttonRect.width > 1f && buttonRect.height > 1f) {
                     val alpha = if (liquid) sampleOpacity.value else 1f
-                    drawRect(lerp(fallback, Color.Black, alpha))
+                    val amb = backdrop?.ambient
+                    val ambFade = ambientFade.value.coerceIn(0f, 1f)
+                    val baseFill = if (amb != null && amb.active && ambFade > 0.002f) lerp(Color.Black, amb.dominant, 0.42f * ambFade) else Color.Black
+                    drawRect(lerp(fallback, baseFill, alpha))
                     val localX = size.width / buttonRect.width
                     val localY = size.height / buttonRect.height
                     // Fractional coordinates avoid jumps when a control crosses source texels.
@@ -2691,6 +3090,16 @@ internal fun PlayerLiveGlassBackdrop(
                         }) {
                             drawImage(image = img, alpha = alpha, filterQuality = FilterQuality.Medium)
                         }
+                    }
+                    if (amb != null && amb.active && ambFade > 0.002f) {
+                        drawRect(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    amb.topLeft.copy(alpha = 0.20f * alpha * ambFade),
+                                    amb.bottomRight.copy(alpha = 0.16f * alpha * ambFade)
+                                )
+                            )
+                        )
                     }
                     drawRect(overlayColor.copy(alpha = overlayColor.alpha * alpha))
                 } else {
@@ -2800,11 +3209,19 @@ fun PlayerLiquidPill(
             rippleProgress = touchState.rippleProgress,
             modifier = Modifier.matchParentSize().liquidGlassRimHighlight(CircleShape, width = 0.85.dp, intensity = 1.0f)
         )
+        val pillWf = LocalGlassConfig.current.pillWidthScale.coerceIn(0.74f, 1.05f)
+        val layoutDir = androidx.compose.ui.platform.LocalLayoutDirection.current
+        val scaledPadding = PaddingValues(
+            start = (contentPadding.calculateStartPadding(layoutDir).value * pillWf).coerceAtLeast(8f).dp,
+            top = contentPadding.calculateTopPadding(),
+            end = (contentPadding.calculateEndPadding(layoutDir).value * pillWf).coerceAtLeast(8f).dp,
+            bottom = contentPadding.calculateBottomPadding()
+        )
         CompositionLocalProvider(LocalContentColor provides Color.White) {
             Row(
-                Modifier.padding(contentPadding),
+                Modifier.padding(scaledPadding),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
+                horizontalArrangement = Arrangement.spacedBy((horizontalSpacing.value * pillWf).coerceAtLeast(4f).dp),
                 content = content
             )
         }

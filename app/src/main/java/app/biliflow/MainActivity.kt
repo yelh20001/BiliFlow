@@ -95,7 +95,7 @@ class MainActivity : PlaybackActivity() {
             val model = mainModel
             val style = parseUiStyle(model.uiStyle)
             val accent = AppleAccent.parse(model.accentColor)
-            val glass = GlassConfig(model.glassTransparency, model.glassBlur, model.glassRefraction)
+            val glass = GlassConfig(model.glassTransparency, model.glassBlur, model.glassRefraction, model.glassOpticalColor, parseGlassBlurType(model.glassBlurType), model.glassPillWidth)
             val backdropBlur = remember { BackdropBlurState() }
             BiliTheme(model.theme, style, accent) {
                 CompositionLocalProvider(
@@ -150,7 +150,7 @@ class MainActivity : PlaybackActivity() {
     CompositionLocalProvider(LocalAppleColors provides appleTokens) {
         MaterialTheme(
             colorScheme = colors,
-            typography = if (refined) appleTypography else Typography(),
+            typography = appleTypography,
             shapes = if (refined) appleShapes else Shapes(medium = RoundedCornerShape(18.dp), large = RoundedCornerShape(24.dp)),
             content = content
         )
@@ -518,9 +518,11 @@ enum class Destination(val label: String, val icon: ImageVector) {
             transparency = model.glassTransparency,
             blurDp = model.glassBlur,
             refraction = model.glassRefraction,
+            pillWidthScale = model.glassPillWidth,
             onTransparencyChange = model::updateGlassTransparency,
             onBlurChange = model::updateGlassBlur,
             onRefractionChange = model::updateGlassRefraction,
+            onPillWidthChange = model::updateGlassPillWidth,
             onReset = model::resetGlassConfig,
             onDismiss = { glassSettingsOpen = false }
         )
@@ -1016,19 +1018,20 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
-                            .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(7.dp)).padding(horizontal = 7.dp, vertical = 3.dp)
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp)
+                            .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.5.dp)
                     )
                 }
             }
-            val textInset = if (refined) 2.dp else 12.dp
-            Column(Modifier.padding(start = textInset, top = 9.dp, end = textInset, bottom = 6.dp)) {
+            val textInset = if (refined) 2.dp else if (compact) 10.dp else 12.dp
+            Column(Modifier.padding(start = textInset, top = if (compact) 8.dp else 9.dp, end = textInset, bottom = if (compact) 7.dp else 8.dp)) {
                 Text(video.title, maxLines = if (compact) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
                     style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold)
-                Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 34.dp else 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.height(if (compact) 3.dp else 4.dp))
+                Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 30.dp else 40.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (!compact && video.author.isNotBlank()) {
-                        Box(Modifier.size(26.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                        Box(Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
                             VideoAuthorAvatar(video, Modifier.fillMaxSize())
                         }
                         Spacer(Modifier.width(8.dp))
@@ -1036,23 +1039,30 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
                     Column(Modifier.weight(1f).padding(end = 3.dp)) {
                         if (video.author.isNotBlank()) {
                             Text(video.author, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+                                style = MaterialTheme.typography.labelMedium,
+                                fontSize = if (compact) 12.sp else 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f))
                         }
                         Text(remember(video.views) { "${count(video.views)} 次观看" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = if (compact) 11.5.sp else 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (watchLater != null || onDislike != null) {
                         Box(Modifier.onPlaced { moreButtonCoordinates[0] = it }) {
                             if (!compact) {
-                                IconButton(onClick = {
-                                    if (useAppleMenu) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        val rect = moreButtonCoordinates[0]?.takeIf { it.isAttached }?.boundsInRoot()
-                                        contextMenu!!.show(rect?.center ?: Offset(360f, 800f), menuItems)
-                                    } else {
-                                        menu = true
-                                    }
-                                }) {
+                                IconButton(
+                                    onClick = {
+                                        if (useAppleMenu) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val rect = moreButtonCoordinates[0]?.takeIf { it.isAttached }?.boundsInRoot()
+                                            contextMenu!!.show(rect?.center ?: Offset(360f, 800f), menuItems)
+                                        } else {
+                                            menu = true
+                                        }
+                                    },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
                                     Icon(Icons.Rounded.MoreVert, "更多选项", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }

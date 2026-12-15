@@ -267,6 +267,7 @@ import kotlinx.coroutines.launch
     Row(
         Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
             .then(
                 if (rowTapAction != null) Modifier.clickable(
                     onClick = {

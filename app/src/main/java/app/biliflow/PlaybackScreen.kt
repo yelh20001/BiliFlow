@@ -101,6 +101,7 @@ import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 
 private val LocalPausePlayerBackdrop = compositionLocalOf { false }
+internal val LocalPlayerAmbientLight = compositionLocalOf { true }
 
 private val displayDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault())
 fun displayDate(timestamp: Long): String = if (timestamp <= 0) "" else displayDateFormatter.format(Instant.ofEpochSecond(timestamp))
@@ -283,6 +284,7 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
     val topEdgeBlurEnabled = LocalTopEdgeBlur.current
     CompositionLocalProvider(
         LocalPlayerBackdrop provides sharedPlayerBackdrop,
+        LocalPlayerAmbientLight provides model.playerAmbientLight,
         LocalForcePlayerBackdrop provides (composerOpen && active && !engine.pipPresentation && !engine.minimized)
     ) {
     Box(
@@ -297,8 +299,17 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                 if (color.alpha > 0f) drawRect(color)
             }
     ) {
+        val backdropPauseScroll by remember(pages, detailList, commentList, coverTransition, engine) {
+            derivedStateOf {
+                pages.isScrollInProgress ||
+                    detailList.isScrollInProgress ||
+                    commentList.isScrollInProgress ||
+                    coverTransition?.flight != null ||
+                    engine.miniDragProgress > 0.001f
+            }
+        }
         CompositionLocalProvider(
-            LocalPausePlayerBackdrop provides (pages.isScrollInProgress || coverTransition?.flight != null || engine.miniDragProgress > 0.001f)
+            LocalPausePlayerBackdrop provides backdropPauseScroll
         ) {
         Box(Modifier.fillMaxSize().then(if (useNoticeHaze) Modifier.hazeSource(noticeHaze) else Modifier)) {
         PlaybackFrame(
@@ -397,6 +408,7 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                         horizontalArrangement = Arrangement.spacedBy(if (moveTabsToToolbar) 6.dp else 8.dp)
                     ) {
                         val actionBtnSize = if (moveTabsToToolbar) 38.dp else 40.dp
+                        val actionIconSize = if (moveTabsToToolbar) 18.dp else 19.dp
                         LiquidGlassCircleButton(
                             onClick = {
                                 AppleHaptics.tick(toolbarView)
@@ -407,7 +419,7 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                             size = actionBtnSize,
                             scale = videoTopScale
                         ) {
-                            InterfaceIcon(Icons.Rounded.Fullscreen, "全屏", Modifier.size(19.dp))
+                            InterfaceIcon(Icons.Rounded.Fullscreen, "全屏", Modifier.size(actionIconSize))
                         }
                         LiquidGlassCircleButton(
                             onClick = {
@@ -418,7 +430,7 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                             size = actionBtnSize,
                             scale = videoTopScale
                         ) {
-                            InterfaceIcon(Icons.Rounded.Home, "返回浏览页面", Modifier.size(19.dp))
+                            InterfaceIcon(Icons.Rounded.Home, "返回浏览页面", Modifier.size(actionIconSize))
                         }
                         LiquidGlassCircleButton(
                             onClick = {
@@ -430,7 +442,7 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                             size = actionBtnSize,
                             scale = videoTopScale
                         ) {
-                            InterfaceIcon(Icons.Rounded.WatchLater, "稍后再看", Modifier.size(19.dp))
+                            InterfaceIcon(Icons.Rounded.WatchLater, "稍后再看", Modifier.size(actionIconSize))
                         }
                         LiquidGlassCircleButton(
                             onClick = {
@@ -441,7 +453,7 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                             size = actionBtnSize,
                             scale = videoTopScale
                         ) {
-                            InterfaceIcon(Icons.Rounded.Share, "分享", Modifier.size(19.dp))
+                            InterfaceIcon(Icons.Rounded.Share, "分享", Modifier.size(actionIconSize))
                         }
                     }
                 }
@@ -509,8 +521,8 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                         Text(
                             info?.video?.title ?: video.title,
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 18.sp,
-                                lineHeight = 25.sp,
+                                fontSize = 17.5.sp,
+                                lineHeight = 24.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 letterSpacing = (-0.2).sp
                             )
@@ -524,9 +536,9 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                             modifier = if (liquid) Modifier.fillMaxWidth().padding(vertical = 12.dp) else Modifier,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AsyncImage(info?.authorFace, "作者头像", Modifier.size(if (liquid) 42.dp else 48.dp).clip(CircleShape).clickable(enabled = (info?.authorId ?: 0) > 0) { info?.authorId?.let(onAuthor) })
+                            AsyncImage(info?.authorFace, "作者头像", Modifier.size(if (liquid) 40.dp else 44.dp).clip(CircleShape).clickable(enabled = (info?.authorId ?: 0) > 0) { info?.authorId?.let(onAuthor) })
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                                Text(info?.video?.author ?: video.author, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(info?.video?.author ?: video.author, style = MaterialTheme.typography.titleSmall, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 val fanLabel = fans?.let { "${count(it)} 粉丝" }
                                 if (fanLabel != null || !liquid) {
                                     Text(fanLabel ?: "粉丝数加载中…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -834,6 +846,15 @@ internal fun VideoDetailsTabs(
     val top = if (refined) 10.dp else if (liquid) 8.dp else 10.dp
     val contentTop = topInset + if (!showTabs) 4.dp else if (refined) top + height + 10.dp else if (liquid) top + height + 10.dp else 62.dp
     val background = MaterialTheme.colorScheme.background
+    val detailAmbientBackdrop = LocalPlayerBackdrop.current
+    val detailAmbientEnabled = LocalPlayerAmbientLight.current
+    val ambientGeometry = LocalPlayerAmbientGeometry.current
+    val detailAmbientAlpha = androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (detailAmbientEnabled && detailAmbientBackdrop?.ambient?.active == true) 1f else 0f,
+        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        label = "detail ambient fade"
+    )
+    val darkSurface = isDarkSurface()
 
     var settleTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(enabled, pages.settledPage) {
@@ -847,13 +868,106 @@ internal fun VideoDetailsTabs(
             Modifier
                 .fillMaxSize()
                 .hazeSource(haze, zIndex = 1f)
+                .background(background)
                 .drawBehind {
                     // Refresh HazeArea cleanly after video-detail entry transition and page changes
                     @Suppress("UNUSED_EXPRESSION")
                     settleTick + pages.currentPage
                 }
-                .background(background)
         ) {
+            // Dedicated ambient-light sibling layer inside hazeSource:
+            // spills flush out of the player's actual edge so it connects seamlessly with the video
+            // AND illuminates the Liquid Glass toolbar without invalidating HorizontalPager.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val amb = detailAmbientBackdrop?.ambient
+                        val fade = detailAmbientAlpha.value.coerceIn(0f, 1f)
+                        if (amb != null && amb.active && fade > 0.002f) {
+                            val glowStrength = (if (darkSurface) 0.42f else 0.22f) * fade
+                            if (ambientGeometry.sideBySide) {
+                                // Tablet landscape: spill horizontally from the player's right border (x = 0)
+                                val spillW = 136.dp.toPx()
+                                drawRect(
+                                    Brush.horizontalGradient(
+                                        0.0f to amb.topRight.copy(alpha = glowStrength * 0.90f),
+                                        0.38f to amb.bottomRight.copy(alpha = glowStrength * 0.42f),
+                                        0.75f to amb.dominant.copy(alpha = glowStrength * 0.12f),
+                                        1.0f to Color.Transparent,
+                                        startX = 0f,
+                                        endX = spillW
+                                    ),
+                                    size = androidx.compose.ui.geometry.Size(spillW, size.height)
+                                )
+                            } else {
+                                val bottomEdge = ambientGeometry.playerBottom.toPx().coerceIn(0f, size.height * 0.72f)
+                                val spillH = 136.dp.toPx()
+                                val bottomEnd = (bottomEdge + spillH).coerceAtMost(size.height)
+                                if (bottomEnd > bottomEdge + 1f) {
+                                    // Full-width flush vertical spill directly attached to the player's bottom edge
+                                    val edgeMid = androidx.compose.ui.graphics.lerp(amb.bottomLeft, amb.bottomRight, 0.5f)
+                                    drawRect(
+                                        Brush.verticalGradient(
+                                            0.0f to edgeMid.copy(alpha = glowStrength * 0.92f),
+                                            0.34f to edgeMid.copy(alpha = glowStrength * 0.52f),
+                                            0.70f to amb.dominant.copy(alpha = glowStrength * 0.16f),
+                                            1.0f to Color.Transparent,
+                                            startY = bottomEdge,
+                                            endY = bottomEnd
+                                        ),
+                                        topLeft = androidx.compose.ui.geometry.Offset(0f, bottomEdge),
+                                        size = androidx.compose.ui.geometry.Size(size.width, bottomEnd - bottomEdge)
+                                    )
+                                    // Subtle left/right color-directional modulation clipped cleanly below player bottom
+                                    val sideR = 128.dp.toPx()
+                                    drawContext.canvas.save()
+                                    drawContext.canvas.clipRect(0f, bottomEdge, size.width, bottomEnd)
+                                    drawRect(
+                                        Brush.radialGradient(
+                                            0.0f to amb.bottomLeft.copy(alpha = glowStrength * 0.55f),
+                                            0.62f to amb.bottomLeft.copy(alpha = glowStrength * 0.16f),
+                                            1.0f to Color.Transparent,
+                                            center = androidx.compose.ui.geometry.Offset(size.width * 0.16f, bottomEdge),
+                                            radius = sideR
+                                        ),
+                                        topLeft = androidx.compose.ui.geometry.Offset(0f, bottomEdge),
+                                        size = androidx.compose.ui.geometry.Size(size.width, bottomEnd - bottomEdge)
+                                    )
+                                    drawRect(
+                                        Brush.radialGradient(
+                                            0.0f to amb.bottomRight.copy(alpha = glowStrength * 0.55f),
+                                            0.62f to amb.bottomRight.copy(alpha = glowStrength * 0.16f),
+                                            1.0f to Color.Transparent,
+                                            center = androidx.compose.ui.geometry.Offset(size.width * 0.84f, bottomEdge),
+                                            radius = sideR
+                                        ),
+                                        topLeft = androidx.compose.ui.geometry.Offset(0f, bottomEdge),
+                                        size = androidx.compose.ui.geometry.Size(size.width, bottomEnd - bottomEdge)
+                                    )
+                                    drawContext.canvas.restore()
+                                }
+                                // When toolbar is above the player (!swapped), also spill softly upward into top bar
+                                val topEdge = ambientGeometry.playerTop.toPx().coerceIn(0f, size.height * 0.5f)
+                                if (topEdge > 48.dp.toPx()) {
+                                    val upStart = (topEdge - 72.dp.toPx()).coerceAtLeast(0f)
+                                    val topMid = androidx.compose.ui.graphics.lerp(amb.topLeft, amb.topRight, 0.5f)
+                                    drawRect(
+                                        Brush.verticalGradient(
+                                            0.0f to Color.Transparent,
+                                            0.55f to topMid.copy(alpha = glowStrength * 0.30f),
+                                            1.0f to topMid.copy(alpha = glowStrength * 0.72f),
+                                            startY = upStart,
+                                            endY = topEdge
+                                        ),
+                                        topLeft = androidx.compose.ui.geometry.Offset(0f, upStart),
+                                        size = androidx.compose.ui.geometry.Size(size.width, topEdge - upStart)
+                                    )
+                                }
+                            }
+                        }
+                    }
+            )
             HorizontalPager(
                 state = pages,
                 modifier = Modifier
@@ -967,7 +1081,7 @@ internal fun VideoDetailsTabs(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         modifier = modifier
-            .height(44.dp)
+            .height(42.dp)
             .liquidGlassPressPhysics(
                 pressed = pressed && enabled,
                 shape = CircleShape,
@@ -1001,7 +1115,7 @@ internal fun VideoDetailsTabs(
             InterfaceIcon(
                 currentIcon,
                 null,
-                Modifier.size(19.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value },
+                Modifier.size(18.dp).graphicsLayer { scaleX = pop.value; scaleY = pop.value },
                 tint = tint,
                 hdr = enabled && LocalInterfaceHdr.current
             )
@@ -1097,14 +1211,24 @@ private suspend fun copyVideoBackdrop(
     val externalBackdrop = LocalPlayerBackdrop.current
     val playerBackdrop = externalBackdrop ?: remember(engine.video?.id, engine.liveRoomId, videoView) { PlayerBackdropState() }
     val forceBackdrop = LocalForcePlayerBackdrop.current
+    val ambientEnabled = LocalPlayerAmbientLight.current && !engine.pipPresentation && !compact
+    val playerAmbientAlpha = androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (ambientEnabled && playerBackdrop.ambient.active) 1f else 0f,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "player ambient fade"
+    )
     val visibleGlass = (controls || gesture != null || compact || forceBackdrop) && !engine.pipPresentation
     val captureGlass by produceState(false, visibleGlass, engine.pipPresentation) {
         if (!visibleGlass && !engine.pipPresentation) delay(180)
         value = visibleGlass
     }
+    val captureAny = captureGlass || ambientEnabled
     val pauseBackdrop by rememberUpdatedState(LocalPausePlayerBackdrop.current)
-    LaunchedEffect(playerBackdrop, videoView, captureGlass, compact) {
-        if (!captureGlass || videoView == null) return@LaunchedEffect
+    LaunchedEffect(ambientEnabled, playerBackdrop) {
+        if (!ambientEnabled) playerBackdrop.ambient = PlayerAmbientColors.None
+    }
+    LaunchedEffect(playerBackdrop, videoView, captureAny, captureGlass, ambientEnabled, compact) {
+        if (!captureAny || videoView == null) return@LaunchedEffect
         val copyThread = (videoView as? android.view.SurfaceView)?.let {
             android.os.HandlerThread("PlayerPixelCopy").apply { start() }
         }
@@ -1116,6 +1240,7 @@ private suspend fun copyVideoBackdrop(
         var smoothedCanvas: android.graphics.Canvas? = null
         var hasSmoothed = false
         var staging: Bitmap? = null
+        var tinyAmbientBitmap: Bitmap? = null
         var hdrBuffer: Bitmap? = null
         var composite: Bitmap? = null
         var compositeCanvas: android.graphics.Canvas? = null
@@ -1124,39 +1249,44 @@ private suspend fun copyVideoBackdrop(
         var lastAttemptedTime = Long.MIN_VALUE
         var lastAttempt = 0L
         var lastCaptureNs = 0L
+        var lastAmbientNs = 0L
         var lastPublishNs = 0L
         var lastStyle: DanmakuStyle? = null
         try {
             while (true) {
                 val gestureBusy = motion.dragging || abs(motion.offset) > 0.5f || dragging || engine.miniDragProgress > 0.001f
-                if ((pauseBackdrop || gestureBusy) && playerBackdrop.frame != null) {
-                    delay(24)
-                    continue
-                }
-                if (gestureBusy) {
-                    delay(24)
+                // Always pause GPU-to-CPU video readback while scrolling comments/details/pager or dragging
+                // so scrolling stays locked at 120fps with zero main-thread TextureView.getBitmap stalls!
+                if (pauseBackdrop || gestureBusy) {
+                    delay(32)
                     continue
                 }
                 val frameTime = withFrameNanos { it }
                 val width = videoView.width
                 val height = videoView.height
                 if (!videoView.isAttachedToWindow || width <= 0 || height <= 0) continue
-                val w = (width / 5).coerceIn(96, 224)
-                val h = (height / 5).coerceIn(54, 126)
+                // Use an ultra-lightweight 24x14 readback (84x fewer pixels) when only ambient light is active;
+                // use full downsampled frame only when player glass controls are actually visible.
+                val w = if (captureGlass) (width / 5).coerceIn(96, 224) else 24
+                val h = if (captureGlass) (height / 5).coerceIn(54, 126) else 14
                 val texture = videoView as? TextureView
                 val videoTime = texture?.surfaceTexture?.timestamp ?: engine.backdropFrameTimeNs
-                val sizeChanged = raw?.width != w || raw?.height != h
+                val sizeChanged = if (captureGlass) (raw?.width != w || raw?.height != h) else (tinyAmbientBitmap == null)
                 val eligible = if (texture != null) {
                     texture.isAvailable && (videoTime != 0L || engine.firstFrameReady)
                 } else videoTime > 0 && videoTime <= frameTime
-                // Real-time ~30fps video capture tracked by dedicated lastCaptureNs (never starved by danmaku updates!)
-                // combined with light temporal smoothing (alpha=160) to stay both live and flicker-free.
-                val cadenceReady = sizeChanged || !hasSmoothed || frameTime - lastCaptureNs >= 30_000_000L
+                // ~30fps when glass controls are visible; ~12fps (80ms) for smooth ambient color breathing when idle
+                val captureIntervalNs = if (captureGlass) 30_000_000L else 80_000_000L
+                val cadenceReady = sizeChanged || (!captureGlass && !playerBackdrop.ambient.active) || (captureGlass && !hasSmoothed) || frameTime - lastCaptureNs >= captureIntervalNs
                 val retryReady = videoTime != lastAttemptedTime || frameTime - lastAttempt >= 40_000_000L
                 var captured = false
                 if (eligible && cadenceReady && retryReady && (sizeChanged || videoTime != lastVideoTime || (texture != null && videoTime == 0L && engine.playing))) {
-                    val sample = staging?.takeIf { it.width == w && it.height == h }
-                        ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { staging = it }
+                    val sample = if (captureGlass) {
+                        staging?.takeIf { it.width == w && it.height == h }
+                            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { staging = it }
+                    } else {
+                        tinyAmbientBitmap ?: Bitmap.createBitmap(24, 14, Bitmap.Config.ARGB_8888).also { tinyAmbientBitmap = it }
+                    }
                     lastAttempt = frameTime
                     lastAttemptedTime = videoTime
                     captured = when {
@@ -1182,24 +1312,43 @@ private suspend fun copyVideoBackdrop(
                         else -> false
                     }
                     if (captured) {
-                        staging = raw
-                        raw = sample
                         lastVideoTime = videoTime
-                        val smoothTarget = smoothed?.takeIf { it.width == w && it.height == h }
-                            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
-                                smoothed = it
-                                smoothedCanvas = android.graphics.Canvas(it)
-                                hasSmoothed = false
-                            }
-                        val sc = checkNotNull(smoothedCanvas)
-                        if (!hasSmoothed || sizeChanged) {
-                            sc.drawBitmap(sample, 0f, 0f, paint)
-                            hasSmoothed = true
-                        } else {
-                            sc.drawBitmap(sample, 0f, 0f, smoothPaint)
-                        }
                         lastCaptureNs = frameTime
+                        if (captureGlass) {
+                            staging = raw
+                            raw = sample
+                            val smoothTarget = smoothed?.takeIf { it.width == w && it.height == h }
+                                ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                                    smoothed = it
+                                    smoothedCanvas = android.graphics.Canvas(it)
+                                    hasSmoothed = false
+                                }
+                            val sc = checkNotNull(smoothedCanvas)
+                            if (!hasSmoothed || sizeChanged) {
+                                sc.drawBitmap(sample, 0f, 0f, paint)
+                                hasSmoothed = true
+                            } else {
+                                sc.drawBitmap(sample, 0f, 0f, smoothPaint)
+                            }
+                        }
                     }
+                }
+                val ambientSource = if (captureGlass) (raw ?: smoothed) else tinyAmbientBitmap
+                if (ambientEnabled && ambientSource != null && (captured || !playerBackdrop.ambient.active)) {
+                    val dtSec = if (lastAmbientNs == 0L) 0.08f
+                        else ((frameTime - lastAmbientNs).coerceIn(16_000_000L, 250_000_000L)) / 1_000_000_000f
+                    // Smooth YouTube-like exponential breathing (tau ~ 0.36s): calm on flashes, responsive on scene cuts
+                    val smoothAlpha = (1f - kotlin.math.exp(-dtSec / 0.36f)).coerceIn(0.06f, 0.30f)
+                    val targetAmbient = sampleAmbientPalette(ambientSource)
+                    val nextAmbient = blendAmbientPalette(playerBackdrop.ambient, targetAmbient, smoothAlpha)
+                    if (!playerBackdrop.ambient.active || ambientDelta(playerBackdrop.ambient, nextAmbient) > 0.004f) {
+                        playerBackdrop.ambient = nextAmbient
+                    }
+                    lastAmbientNs = frameTime
+                }
+                if (!captureGlass) {
+                    delay(if (engine.playing) 48 else 120)
+                    continue
                 }
                 val image = smoothed?.takeIf { hasSmoothed } ?: raw ?: continue
                 videoView.getLocationInWindow(location)
@@ -1363,6 +1512,42 @@ private suspend fun copyVideoBackdrop(
                     clip = fraction > .001f || progress > .001f
                 }
                 .background(Color.Black)
+                .drawBehind {
+                    val amb = playerBackdrop.ambient
+                    val fade = playerAmbientAlpha.value.coerceIn(0f, 1f)
+                    if (amb.active && fade > 0.002f) {
+                        val r = maxOf(size.width, size.height) * 0.56f
+                        val strength = (if (engine.fullScreen) 0.42f else 0.32f) * fade
+                        drawRect(
+                            Brush.radialGradient(
+                                colors = listOf(amb.topLeft.copy(alpha = strength), Color.Transparent),
+                                center = androidx.compose.ui.geometry.Offset(size.width * 0.2f, size.height * 0.2f),
+                                radius = r
+                            )
+                        )
+                        drawRect(
+                            Brush.radialGradient(
+                                colors = listOf(amb.topRight.copy(alpha = strength), Color.Transparent),
+                                center = androidx.compose.ui.geometry.Offset(size.width * 0.8f, size.height * 0.2f),
+                                radius = r
+                            )
+                        )
+                        drawRect(
+                            Brush.radialGradient(
+                                colors = listOf(amb.bottomLeft.copy(alpha = strength), Color.Transparent),
+                                center = androidx.compose.ui.geometry.Offset(size.width * 0.2f, size.height * 0.82f),
+                                radius = r
+                            )
+                        )
+                        drawRect(
+                            Brush.radialGradient(
+                                colors = listOf(amb.bottomRight.copy(alpha = strength), Color.Transparent),
+                                center = androidx.compose.ui.geometry.Offset(size.width * 0.8f, size.height * 0.82f),
+                                radius = r
+                            )
+                        )
+                    }
+                }
                 .testTag(if (isDraggingTag) "player_motion_dragging" else "player_motion_rest")
         ) {
             key(useSurfaceView) {
@@ -1372,6 +1557,8 @@ private suspend fun copyVideoBackdrop(
                         (android.view.LayoutInflater.from(ctx).inflate(layout, android.widget.FrameLayout(ctx), false) as PlayerView).apply {
                             nativePlayerView = this
                             player = engine.player; useController = false; keepScreenOn = true
+                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                             setKeepContentOnPlayerReset(true)
                             setEnableComposeSurfaceSyncWorkaround(true)
                             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> post { activity?.videoBounds(videoSurfaceView ?: this) } }
@@ -1738,4 +1925,83 @@ private suspend fun copyVideoBackdrop(
         }
     }
     }
+}
+
+private fun sampleAmbientPalette(bitmap: Bitmap): PlayerAmbientColors {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w < 4 || h < 4) return PlayerAmbientColors.None
+    fun sampleQuadrant(x0: Int, x1: Int, y0: Int, y1: Int): Color {
+        var rSum = 0f
+        var gSum = 0f
+        var bSum = 0f
+        var count = 0
+        val dx = ((x1 - x0) / 3).coerceAtLeast(1)
+        val dy = ((y1 - y0) / 2).coerceAtLeast(1)
+        var y = y0 + dy / 2
+        while (y < y1) {
+            var x = x0 + dx / 2
+            while (x < x1) {
+                val px = bitmap.getPixel(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1))
+                rSum += ((px shr 16) and 0xFF) / 255f
+                gSum += ((px shr 8) and 0xFF) / 255f
+                bSum += (px and 0xFF) / 255f
+                count++
+                x += dx
+            }
+            y += dy
+        }
+        if (count == 0) return Color.Black
+        val r = rSum / count
+        val g = gSum / count
+        val b = bSum / count
+        // Gentle cinematic vibrancy & soft lift so ambient glow feels rich like YouTube Ambient Mode
+        val luma = 0.299f * r + 0.587f * g + 0.114f * b
+        val satBoost = 1.38f
+        val nr = (luma + (r - luma) * satBoost).coerceIn(0f, 1f)
+        val ng = (luma + (g - luma) * satBoost).coerceIn(0f, 1f)
+        val nb = (luma + (b - luma) * satBoost).coerceIn(0f, 1f)
+        return Color(nr, ng, nb, 1f)
+    }
+    val mx = w / 2
+    val my = h / 2
+    val tl = sampleQuadrant(0, mx, 0, my)
+    val tr = sampleQuadrant(mx, w, 0, my)
+    val bl = sampleQuadrant(0, mx, my, h)
+    val br = sampleQuadrant(mx, w, my, h)
+    val dom = Color(
+        red = (tl.red + tr.red + bl.red + br.red) * 0.25f,
+        green = (tl.green + tr.green + bl.green + br.green) * 0.25f,
+        blue = (tl.blue + tr.blue + bl.blue + br.blue) * 0.25f,
+        alpha = 1f
+    )
+    return PlayerAmbientColors(tl, tr, bl, br, dom, active = true)
+}
+
+private fun blendAmbientPalette(
+    prev: PlayerAmbientColors,
+    target: PlayerAmbientColors,
+    fraction: Float
+): PlayerAmbientColors {
+    if (!target.active) return PlayerAmbientColors.None
+    if (!prev.active) return target
+    val f = fraction.coerceIn(0f, 1f)
+    return PlayerAmbientColors(
+        topLeft = androidx.compose.ui.graphics.lerp(prev.topLeft, target.topLeft, f),
+        topRight = androidx.compose.ui.graphics.lerp(prev.topRight, target.topRight, f),
+        bottomLeft = androidx.compose.ui.graphics.lerp(prev.bottomLeft, target.bottomLeft, f),
+        bottomRight = androidx.compose.ui.graphics.lerp(prev.bottomRight, target.bottomRight, f),
+        dominant = androidx.compose.ui.graphics.lerp(prev.dominant, target.dominant, f),
+        active = true
+    )
+}
+
+private fun ambientDelta(a: PlayerAmbientColors, b: PlayerAmbientColors): Float {
+    fun cDiff(c1: Color, c2: Color) = maxOf(abs(c1.red - c2.red), abs(c1.green - c2.green), abs(c1.blue - c2.blue))
+    return maxOf(
+        cDiff(a.topLeft, b.topLeft),
+        cDiff(a.topRight, b.topRight),
+        cDiff(a.bottomLeft, b.bottomLeft),
+        cDiff(a.bottomRight, b.bottomRight)
+    )
 }

@@ -173,8 +173,8 @@ suspend fun BiliApi.dynamicDocument(id: String): DynamicDocument {
             backDescription = "返回动态",
             modifier = Modifier.align(Alignment.TopCenter),
             trailing = {
-                LiquidGlassCircleButton(onClick = { refresh++ }, haze = detailHaze, enabled = !loading, size = 42.dp) {
-                    SpinningRefreshIcon(loading, "刷新动态详情", Modifier.size(19.dp))
+                LiquidGlassCircleButton(onClick = { refresh++ }, haze = detailHaze, enabled = !loading, size = 44.dp) {
+                    SpinningRefreshIcon(loading, "刷新动态详情", Modifier.size(20.dp))
                 }
             }
         )

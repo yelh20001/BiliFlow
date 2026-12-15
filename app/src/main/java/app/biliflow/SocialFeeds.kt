@@ -166,10 +166,11 @@ import kotlin.math.roundToInt
             }
         }
     }
-    val railHeight = 52.dp
+    val railHeight = 50.dp
     val avatarSize = 36.dp
     val railShape = CircleShape
 
+    val wf = config.pillWidthScale.coerceIn(0.74f, 1.05f)
     Column(
         modifier
             .widthIn(max = 860.dp)
@@ -179,12 +180,13 @@ import kotlin.math.roundToInt
                 val cp = compactProgress().coerceIn(0f, 1f)
                 IntOffset(0, -with(density) { (10f * cp).dp.toPx() }.roundToInt())
             }
-            .testTag("dynamic_author_selector")
+            .testTag("dynamic_author_selector"),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         ScaledGlassLayout(
             scale = { 1f - 0.12f * compactProgress().coerceIn(0f, 1f) },
             contentModifier = Modifier
-                .fillMaxWidth()
+                .fillMaxWidth(wf.coerceIn(0.76f, 1.0f))
                 .height(railHeight),
             backdrop = {
                 // Permanent floating Liquid Glass backdrop matching the top bar (fixed-size GPU scaling!)
@@ -300,7 +302,7 @@ import kotlin.math.roundToInt
                         onClick = { model.loadDynamicAuthors(true) },
                         enabled = !model.authorsLoading,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) { Text("更多", fontSize = 11.sp) }
+                    ) { Text("更多", fontSize = 12.sp) }
                 }
             }
         }
@@ -413,7 +415,7 @@ import kotlin.math.roundToInt
     val body: @Composable () -> Unit = {
         Column(Modifier.padding(if (nested) 14.dp else 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AsyncImage(biliThumbUrl(post.avatar, 96, 96), "UP 主头像", Modifier.size(if (nested) 28.dp else 38.dp).clip(CircleShape))
+                AsyncImage(biliThumbUrl(post.avatar, 96, 96), "UP 主头像", Modifier.size(if (nested) 26.dp else 36.dp).clip(CircleShape))
                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                     Text(post.author, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
                     Text(post.time, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -460,9 +462,9 @@ import kotlin.math.roundToInt
             if (post.liveRoom > 0) FilledTonalButton(onClick = { onWeb("https://live.bilibili.com/${post.liveRoom}") }, shape = CircleShape, modifier = Modifier.padding(top = 10.dp)) { Text("进入直播间") }
             if (!nested) Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text("${count(post.forwards)} 转发", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("${count(post.comments)} 评论", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("${count(post.likes)} 赞", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${count(post.forwards)} 转发", style = MaterialTheme.typography.labelMedium, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${count(post.comments)} 评论", style = MaterialTheme.typography.labelMedium, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${count(post.likes)} 赞", style = MaterialTheme.typography.labelMedium, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 val target = dynamicDestination(post)
                 TextButton(enabled = post.id.all(Char::isDigit) && post.id.isNotEmpty(), onClick = { when (target) {

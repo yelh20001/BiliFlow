@@ -52,6 +52,14 @@ val LocalPlayerGestureBlur = staticCompositionLocalOf<() -> Float> { { 0f } }
 val LocalPlayerGestureActive = staticCompositionLocalOf { false }
 val LocalDetailTopInset = compositionLocalOf { 0.dp }
 
+@Immutable
+data class PlayerAmbientGeometry(
+    val playerTop: androidx.compose.ui.unit.Dp = 0.dp,
+    val playerBottom: androidx.compose.ui.unit.Dp = 0.dp,
+    val sideBySide: Boolean = false
+)
+val LocalPlayerAmbientGeometry = compositionLocalOf { PlayerAmbientGeometry() }
+
 /** The PlayerView stays at one composition location across drag, rotation and PiP. */
 @Composable fun PlaybackFrame(
     engine: PlaybackController,
@@ -136,13 +144,34 @@ val LocalDetailTopInset = compositionLocalOf { 0.dp }
                 widePassThrough -> statusBarTop + 64.dp
                 else -> 0.dp
             }
+            val ambientGeometry = when {
+                wide -> PlayerAmbientGeometry(
+                    playerTop = statusBarTop + 64.dp,
+                    playerBottom = statusBarTop + 64.dp + restPlayerHeight,
+                    sideBySide = true
+                )
+                swapped -> PlayerAmbientGeometry(
+                    playerTop = statusBarTop,
+                    playerBottom = statusBarTop + restPlayerHeight,
+                    sideBySide = false
+                )
+                passThrough -> PlayerAmbientGeometry(
+                    playerTop = statusBarTop + 64.dp,
+                    playerBottom = statusBarTop + 64.dp + restPlayerHeight,
+                    sideBySide = false
+                )
+                else -> PlayerAmbientGeometry()
+            }
             val heightState = animateDpAsState(target, if (compact) tween(320, easing = FastOutSlowInEasing) else spring(dampingRatio = .95f, stiffness = 420f), label = "player viewport")
             // Keep details at a stable rest height during fullscreen animations so
             // LazyColumn and hazeSource never re-measure or reallocate textures per frame.
             val lastDetailsSize = remember { arrayOf(IntSize(1, 1)) }
             val playerModifier = Modifier.fillMaxSize().zIndex(1f)
                 .onGloballyPositioned { if (active && !immersive) coverTransition?.reportPlayer(poster?.id, it.boundsInRoot()) }
-            CompositionLocalProvider(LocalDetailTopInset provides detailTopInset) {
+            CompositionLocalProvider(
+                LocalDetailTopInset provides detailTopInset,
+                LocalPlayerAmbientGeometry provides ambientGeometry
+            ) {
             Layout(
                 content = {
                     Box(

@@ -249,73 +249,73 @@ fun appleColorScheme(dark: Boolean, accent: AppleAccent = AppleAccent.Blue): Col
  */
 val appleTypography = Typography(
     displaySmall = TextStyle(
-        fontSize = 34.sp,
-        lineHeight = 41.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.4).sp
-    ),
-    headlineLarge = TextStyle(
-        fontSize = 32.sp,
-        lineHeight = 38.sp,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.35).sp
     ),
-    headlineMedium = TextStyle(
+    headlineLarge = TextStyle(
         fontSize = 28.sp,
         lineHeight = 34.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.3).sp
     ),
-    headlineSmall = TextStyle(
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
+    headlineMedium = TextStyle(
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.25).sp
     ),
+    headlineSmall = TextStyle(
+        fontSize = 21.sp,
+        lineHeight = 27.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.2).sp
+    ),
     titleLarge = TextStyle(
-        fontSize = 20.sp,
+        fontSize = 19.sp,
         lineHeight = 25.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.2).sp
+        letterSpacing = (-0.15).sp
     ),
     titleMedium = TextStyle(
-        fontSize = 17.sp,
+        fontSize = 16.5.sp,
         lineHeight = 22.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.2).sp
+        letterSpacing = (-0.15).sp
     ),
     titleSmall = TextStyle(
-        fontSize = 15.sp,
+        fontSize = 14.5.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.15).sp
+        letterSpacing = (-0.1).sp
     ),
     bodyLarge = TextStyle(
-        fontSize = 17.sp,
+        fontSize = 16.sp,
         lineHeight = 22.sp,
-        fontWeight = FontWeight.Normal,
-        letterSpacing = (-0.15).sp
-    ),
-    bodyMedium = TextStyle(
-        fontSize = 15.sp,
-        lineHeight = 21.sp,
         fontWeight = FontWeight.Normal,
         letterSpacing = (-0.1).sp
     ),
+    bodyMedium = TextStyle(
+        fontSize = 14.5.sp,
+        lineHeight = 21.sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = (-0.05).sp
+    ),
     bodySmall = TextStyle(
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
+        fontSize = 12.5.sp,
+        lineHeight = 17.5.sp,
         fontWeight = FontWeight.Normal,
         letterSpacing = 0.sp
     ),
     labelLarge = TextStyle(
-        fontSize = 15.sp,
-        lineHeight = 20.sp,
+        fontSize = 14.sp,
+        lineHeight = 19.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.1).sp
+        letterSpacing = (-0.05).sp
     ),
     labelMedium = TextStyle(
-        fontSize = 13.sp,
+        fontSize = 12.5.sp,
         lineHeight = 16.sp,
         fontWeight = FontWeight.Medium,
         letterSpacing = 0.sp

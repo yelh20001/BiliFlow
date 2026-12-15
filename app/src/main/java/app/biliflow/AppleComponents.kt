@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -275,7 +276,7 @@ fun AppleIconBadge(
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
     size: Dp = 30.dp,
-    iconSize: Dp = 18.dp
+    iconSize: Dp = 17.dp
 ) {
     Box(
         modifier = modifier
@@ -384,7 +385,7 @@ fun AppleListRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontSize = 16.sp,
+                fontSize = 15.5.sp,
                 color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -407,6 +408,7 @@ fun AppleListRow(
                 Text(
                     text = trailingText,
                     style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 14.sp,
                     color = apple.secondaryLabel,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -418,7 +420,7 @@ fun AppleListRow(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = null,
                     tint = apple.tertiaryLabel,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }
@@ -475,7 +477,7 @@ fun AppleSheetHeader(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "关闭",
                         tint = apple.secondaryLabel,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
@@ -611,9 +613,10 @@ fun AppleFloatingTabBar(
             .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
         contentAlignment = Alignment.Center
     ) {
+        val wf = config.pillWidthScale.coerceIn(0.74f, 1.05f)
         Row(
             modifier = Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = (358f * wf).coerceIn(272f, 440f).dp)
                 .fillMaxWidth()
                 .testTag("apple_bottom_navigation"),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -741,32 +744,44 @@ fun AppleFloatingTabBar(
                                     destination.icon,
                                     null,
                                     Modifier
-                                        .size(21.dp)
+                                        .size(22.dp)
                                         .graphicsLayer {
-                                            scaleX = iconScale * (1f - 2f / 21f * compactState.value.coerceIn(0f, 1f))
-                                            scaleY = scaleX
+                                            val cp = compactState.value.coerceIn(0f, 1f)
+                                            val s = iconScale * (1f + 0.16f * cp)
+                                            scaleX = s
+                                            scaleY = s
                                         },
                                     tint = tint
                                 )
-                                Text(
-                                    text = destination.label,
+                                Box(
                                     modifier = Modifier
                                         .clipToBounds()
                                         .layout { measurable, constraints ->
                                             val label = measurable.measure(constraints)
-                                            val progress = compactState.value.coerceIn(0f, 1f)
-                                            val height = (label.height * (1f - progress)).roundToInt()
+                                            val cp = compactState.value.coerceIn(0f, 1f)
+                                            val height = (label.height * (1f - cp)).roundToInt()
                                             layout(label.width, height) { label.placeRelative(0, 0) }
                                         }
-                                        .graphicsLayer { alpha = 1f - compactState.value.coerceIn(0f, 1f) }
-                                        .padding(top = 1.dp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = tint,
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 12.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                                )
+                                        .graphicsLayer {
+                                            val cp = compactState.value.coerceIn(0f, 1f)
+                                            alpha = (1f - cp * 1.65f).coerceIn(0f, 1f)
+                                            val ls = 1f - 0.14f * cp
+                                            scaleX = ls
+                                            scaleY = ls
+                                            transformOrigin = TransformOrigin(0.5f, 0f)
+                                        }
+                                        .padding(top = 1.5.dp)
+                                ) {
+                                    Text(
+                                        text = destination.label,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = tint,
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 12.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                }
                             }
                         }
                     }
@@ -780,14 +795,18 @@ fun AppleFloatingTabBar(
                     onSearch()
                 },
                 haze = haze,
-                size = 54.dp,
+                size = 56.dp,
                 scale = barScale,
                 modifier = Modifier.testTag("apple_search_shortcut")
             ) {
                 InterfaceIcon(
                     Icons.Rounded.Search,
                     if (searchOpen) "聚焦搜索" else "搜索视频",
-                    Modifier.size(21.dp),
+                    Modifier.size(22.dp).graphicsLayer {
+                        val s = 1f + 0.12f * compactState.value.coerceIn(0f, 1f)
+                        scaleX = s
+                        scaleY = s
+                    },
                     tint = if (searchOpen) apple.accent else apple.label
                 )
             }
@@ -816,7 +835,7 @@ fun AppleEmptyState(
             imageVector = icon,
             contentDescription = null,
             tint = apple.tertiaryLabel,
-            modifier = Modifier.size(48.dp)
+            modifier = Modifier.size(44.dp)
         )
         Spacer(Modifier.height(14.dp))
         Text(
@@ -863,7 +882,7 @@ fun AppleErrorCard(
                 imageVector = Icons.Rounded.CloudOff,
                 contentDescription = null,
                 tint = apple.secondaryLabel,
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(32.dp)
             )
             Spacer(Modifier.height(12.dp))
             Text(

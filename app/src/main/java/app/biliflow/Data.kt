@@ -373,6 +373,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var doubleColumn by mutableStateOf(prefs.getBoolean("double_column", false)); private set
     var toolbarVideoTabs by mutableStateOf(prefs.getBoolean("toolbar_video_tabs", false)); private set
     var playerTopToolbarBelow by mutableStateOf(prefs.getBoolean("player_top_toolbar_below", true)); private set
+    var playerAmbientLight by mutableStateOf(prefs.getBoolean("player_ambient_light", true)); private set
     var interfaceHdr by mutableStateOf(prefs.getBoolean("interface_hdr", false)); private set
     var horizontalSeek by mutableStateOf(prefs.getBoolean("horizontal_seek", true)); private set
     var danmakuStyle by mutableStateOf(readDanmakuStyle(prefs)); private set
@@ -401,6 +402,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var glassTransparency by mutableFloatStateOf(prefs.getFloat("glass_transparency_v3", 0.56f).coerceIn(0.20f, 0.96f)); private set
     var glassBlur by mutableFloatStateOf(prefs.getFloat("glass_blur_v3", 2f).coerceIn(2f, 32f)); private set
     var glassRefraction by mutableFloatStateOf(prefs.getFloat("glass_refraction_v3", 0.82f).coerceIn(0f, 1f)); private set
+    var glassOpticalColor by mutableStateOf(prefs.getBoolean("glass_optical_color", true)); private set
+    var glassBlurType by mutableStateOf(prefs.getString("glass_blur_type", "gaussian") ?: "gaussian"); private set
+    var glassPillWidth by mutableFloatStateOf(prefs.getFloat("glass_pill_width", 0.86f).coerceIn(0.74f, 1.05f)); private set
     var favorites by mutableStateOf(readList("favorites")); private set
     var history by mutableStateOf(readList("history")); private set
     var recentMentions by mutableStateOf(readRecentMentions()); private set
@@ -528,13 +532,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateGlassTransparency(value: Float) { val v = value.coerceIn(0.20f, 0.96f); glassTransparency = v; prefs.edit().putFloat("glass_transparency_v3", v).apply() }
     fun updateGlassBlur(value: Float) { val v = value.coerceIn(2f, 32f); glassBlur = v; prefs.edit().putFloat("glass_blur_v3", v).apply() }
     fun updateGlassRefraction(value: Float) { val v = value.coerceIn(0f, 1f); glassRefraction = v; prefs.edit().putFloat("glass_refraction_v3", v).apply() }
-    fun resetGlassConfig() { updateGlassTransparency(0.56f); updateGlassBlur(2f); updateGlassRefraction(0.82f) }
+    fun updateGlassOpticalColor(value: Boolean) { glassOpticalColor = value; prefs.edit().putBoolean("glass_optical_color", value).apply() }
+    fun updateGlassBlurType(value: String) { glassBlurType = value; prefs.edit().putString("glass_blur_type", value).apply() }
+    fun updateGlassPillWidth(value: Float) { val v = value.coerceIn(0.74f, 1.05f); glassPillWidth = v; prefs.edit().putFloat("glass_pill_width", v).apply() }
+    fun resetGlassConfig() { updateGlassTransparency(0.56f); updateGlassBlur(2f); updateGlassRefraction(0.82f); updateGlassOpticalColor(true); updateGlassBlurType("gaussian"); updateGlassPillWidth(0.86f) }
     fun updatePreferredQuality(value: Int) { preferredQuality = value; prefs.edit().putInt("preferred_quality", value).apply() }
     fun updateQualityChangeNotice(value: Boolean) { qualityChangeNotice = value; prefs.edit().putBoolean("quality_change_notice", value).apply() }
     fun updateMiniDragging(value: Boolean) { miniDragging = value; prefs.edit().putBoolean("mini_dragging", value).apply() }
     fun updateDoubleColumn(value: Boolean) { doubleColumn = value; prefs.edit().putBoolean("double_column", value).apply() }
     fun updateToolbarVideoTabs(value: Boolean) { toolbarVideoTabs = value; prefs.edit().putBoolean("toolbar_video_tabs", value).apply() }
     fun updatePlayerTopToolbarBelow(value: Boolean) { playerTopToolbarBelow = value; prefs.edit().putBoolean("player_top_toolbar_below", value).apply() }
+    fun updatePlayerAmbientLight(value: Boolean) { playerAmbientLight = value; prefs.edit().putBoolean("player_ambient_light", value).apply() }
     fun updateInterfaceHdr(value: Boolean) { interfaceHdr = value; prefs.edit().putBoolean("interface_hdr", value).apply(); playback.systemStateChanged() }
     fun updateHorizontalSeek(value: Boolean) { horizontalSeek = value; playback.horizontalSeek = value; prefs.edit().putBoolean("horizontal_seek", value).apply() }
     private var seenSaveJob: Job? = null

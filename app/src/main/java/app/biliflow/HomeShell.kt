@@ -349,7 +349,7 @@ import kotlin.math.roundToInt
                 // Right floating glass button: on Video tab, continuously morphs between 44dp Search circle and full-width glass search pill!
                 if (tab == 1 && (!refined || searchOpen || searchExpand > 0.01f)) {
                     val pillWidth = 44.dp + (barMaxWidth - 44.dp) * searchExpand
-                    val pillHeight = 44.dp + 2.dp * searchExpand
+                    val pillHeight = 44.dp
                     val searchContentAlpha = ((searchExpand - 0.28f) / 0.72f).coerceIn(0f, 1f)
                     val searchPress = remember { MutableInteractionSource() }
                     val searchTouch = rememberLiquidTouchState()
@@ -415,7 +415,7 @@ import kotlin.math.roundToInt
                                 InterfaceIcon(
                                     Icons.Rounded.Search,
                                     "搜索视频",
-                                    Modifier.size(21.dp).graphicsLayer { alpha = (1f - searchExpand * 4.5f).coerceIn(0f, 1f) }
+                                    Modifier.size(20.dp).graphicsLayer { alpha = (1f - searchExpand * 4.5f).coerceIn(0f, 1f) }
                                 )
                             }
                             if (searchContentAlpha > 0.01f) {
@@ -426,7 +426,7 @@ import kotlin.math.roundToInt
                                         .graphicsLayer { alpha = searchContentAlpha },
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    InterfaceIcon(Icons.Rounded.Search, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    InterfaceIcon(Icons.Rounded.Search, null, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Spacer(Modifier.width(8.dp))
                                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                                         if (input.isEmpty()) {

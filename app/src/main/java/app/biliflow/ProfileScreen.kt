@@ -96,7 +96,7 @@ fun ProfileScreen(
                     Surface(
                         shape = CircleShape,
                         color = apple.tertiarySystemFill,
-                        modifier = Modifier.size(62.dp)
+                        modifier = Modifier.size(58.dp)
                     ) {
                         if (model.account != null) {
                             AsyncImage(
@@ -110,7 +110,7 @@ fun ProfileScreen(
                                 Icon(
                                     Icons.Rounded.AccountCircle,
                                     contentDescription = null,
-                                    modifier = Modifier.size(44.dp),
+                                    modifier = Modifier.size(38.dp),
                                     tint = apple.secondaryLabel
                                 )
                             }
@@ -144,7 +144,7 @@ fun ProfileScreen(
                             Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = null,
                             tint = apple.tertiaryLabel,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -293,7 +293,7 @@ private fun ProfileStatCell(
     ) {
         Text(
             text = count,
-            fontSize = 19.sp,
+            fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = (-0.3).sp,
             color = apple.label
@@ -302,6 +302,7 @@ private fun ProfileStatCell(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
+            fontSize = 11.5.sp,
             color = apple.secondaryLabel
         )
     }

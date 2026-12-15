@@ -315,10 +315,12 @@ fun LiquidCommentComposerOverlay(
         val displacementDp = (28f + 3.5f * transitionEnergy).dp
         val shadowElev = (8f + 12f * p).dp
 
+        val wf = config.pillWidthScale.coerceIn(0.74f, 1.05f)
+        val widthFraction = (wf + (1f - wf) * p).coerceIn(0.76f, 1f)
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
+                .fillMaxWidth(widthFraction)
                 .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .padding(horizontal = horizontalInset, vertical = bottomSpacing)
                 // NEVER apply scaleX/scaleY on an ancestor of hazeEffect — only alpha + translationY!

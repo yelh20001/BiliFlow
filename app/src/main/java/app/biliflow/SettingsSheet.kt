@@ -118,7 +118,7 @@ fun AppleSettingsScreen(
                         Text(
                             "强调色",
                             style = MaterialTheme.typography.bodyLarge,
-                            fontSize = 16.sp,
+                            fontSize = 15.5.sp,
                             color = apple.label,
                             modifier = Modifier.weight(1f)
                         )
@@ -128,7 +128,7 @@ fun AppleSettingsScreen(
                                 val swatchColor = accent.color(apple.isDark)
                                 Box(
                                     modifier = Modifier
-                                        .size(28.dp)
+                                        .size(26.dp)
                                         .clip(CircleShape)
                                         .then(
                                             if (selected) Modifier.border(2.dp, apple.label, CircleShape).padding(3.dp)
@@ -189,12 +189,166 @@ fun AppleSettingsScreen(
                             AppleInsetDivider(hasLeadingIcon = true)
                             AppleListRow(
                                 title = "液态玻璃材质",
-                                subtitle = "通透 ${(model.glassTransparency * 100).toInt()}% · 模糊 ${model.glassBlur.toInt()}dp · 折射 ${(model.glassRefraction * 100).toInt()}%",
+                                subtitle = "通透 ${(model.glassTransparency * 100).toInt()}% · 模糊 ${model.glassBlur.toInt()}dp · 折射 ${(model.glassRefraction * 100).toInt()}% · 宽度 ${(model.glassPillWidth * 100).toInt()}%",
                                 leading = { AppleIconBadge(Icons.Rounded.BlurOn, apple.systemTeal) },
                                 showChevron = true,
                                 onClick = onOpenGlassSettings,
                                 modifier = Modifier.testTag("open_glass_settings")
                             )
+                            AppleInsetDivider(hasLeadingIcon = true)
+                            AppleListRow(
+                                title = "折射光学色彩增强",
+                                subtitle = "依据物理光学模拟折射聚光增亮、光程色深与鲜艳度变化",
+                                leading = { AppleIconBadge(Icons.Rounded.AutoAwesome, apple.systemPurple) },
+                                trailing = {
+                                    AppleSwitch(
+                                        checked = model.glassOpticalColor,
+                                        onCheckedChange = model::updateGlassOpticalColor,
+                                        modifier = Modifier.testTag("glass_optical_color")
+                                    )
+                                }
+                            )
+                            AppleInsetDivider(hasLeadingIcon = true)
+                            val activeBlurType = parseGlassBlurType(model.glassBlurType)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    AppleIconBadge(Icons.Rounded.LensBlur, apple.systemBlue)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "液态玻璃模糊种类",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontSize = 15.5.sp,
+                                            color = apple.label
+                                        )
+                                        Text(
+                                            text = activeBlurType.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = apple.secondaryLabel
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    GlassBlurType.entries.forEach { blurType ->
+                                        val selected = blurType == activeBlurType
+                                        Surface(
+                                            onClick = {
+                                                AppleHaptics.tick(view)
+                                                model.updateGlassBlurType(blurType.preference)
+                                            },
+                                            shape = CircleShape,
+                                            color = if (selected) apple.accent else apple.systemFill,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("glass_blur_type_${blurType.preference}")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = blurType.title,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (selected) Color.White else apple.label,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            AppleInsetDivider(hasLeadingIcon = true)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    AppleIconBadge(Icons.Rounded.SwapHoriz, apple.systemTeal)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "液态玻璃胶囊宽度",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontSize = 15.5.sp,
+                                            color = apple.label
+                                        )
+                                        Text(
+                                            text = "调整非正圆胶囊（底栏、顶栏、分段标签等）的横向宽度",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = apple.secondaryLabel
+                                        )
+                                    }
+                                    Text(
+                                        text = "${(model.glassPillWidth * 100).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = apple.accent
+                                    )
+                                }
+                                val widthPresets = listOf(
+                                    "紧凑" to 0.78f,
+                                    "偏窄" to 0.86f,
+                                    "适中" to 0.94f,
+                                    "标准" to 1.00f
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    widthPresets.forEach { (label, presetVal) ->
+                                        val selected = kotlin.math.abs(model.glassPillWidth - presetVal) < 0.025f
+                                        Surface(
+                                            onClick = {
+                                                AppleHaptics.tick(view)
+                                                model.updateGlassPillWidth(presetVal)
+                                            },
+                                            shape = CircleShape,
+                                            color = if (selected) apple.accent else apple.systemFill,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("glass_pill_width_${(presetVal * 100).roundToInt()}")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (selected) Color.White else apple.label,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Slider(
+                                    value = model.glassPillWidth,
+                                    onValueChange = model::updateGlassPillWidth,
+                                    valueRange = 0.74f..1.05f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = Color.White,
+                                        activeTrackColor = apple.accent,
+                                        inactiveTrackColor = apple.systemFill
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().testTag("glass_pill_width_slider")
+                                )
+                            }
                         }
                     }
                 }
@@ -260,6 +414,19 @@ fun AppleSettingsScreen(
                                 checked = model.playerTopToolbarBelow,
                                 onCheckedChange = model::updatePlayerTopToolbarBelow,
                                 modifier = Modifier.testTag("player_top_toolbar_below")
+                            )
+                        }
+                    )
+                    AppleInsetDivider(hasLeadingIcon = true)
+                    AppleListRow(
+                        title = "视频电影灯光",
+                        subtitle = "类似 YouTube 的环境光效，全屏与非全屏均随画面色彩呼吸并映入液态玻璃",
+                        leading = { AppleIconBadge(Icons.Rounded.WbTwilight, apple.systemOrange) },
+                        trailing = {
+                            AppleSwitch(
+                                checked = model.playerAmbientLight,
+                                onCheckedChange = model::updatePlayerAmbientLight,
+                                modifier = Modifier.testTag("player_ambient_light")
                             )
                         }
                     )
@@ -574,8 +741,8 @@ private fun AppleDanmakuSliderRow(
     val thumbH by animateDpAsState(if (active) 24.dp else 20.dp, AppleMotion.bouncy(), label = "slider thumb h")
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontSize = 15.5.sp, color = apple.label, modifier = Modifier.weight(1f))
-            Text(valueText, style = MaterialTheme.typography.bodyMedium, color = apple.secondaryLabel)
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontSize = 15.sp, color = apple.label, modifier = Modifier.weight(1f))
+            Text(valueText, style = MaterialTheme.typography.bodyMedium, fontSize = 13.5.sp, color = apple.secondaryLabel)
         }
         Slider(
             value = current,
