@@ -332,6 +332,11 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                 }
                 val moveTabsToToolbar = model.toolbarVideoTabs
                 val refined = LocalUiStyle.current == UiStyle.Refined
+                // In tablet side-by-side mode, the left 62% of the toolbar sits above the video player
+                // over a solid blank background with no scrolling content behind it, so keep its glass
+                // controls at constant scale instead of shrinking/growing on scroll.
+                val sideBySide = LocalPlayerAmbientGeometry.current.sideBySide
+                val leftToolbarScale: () -> Float = if (sideBySide) { { 1f } } else videoTopScale
                 Row(
                     Modifier
                         .fillMaxSize()
@@ -346,7 +351,7 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                         },
                         haze = detailHaze,
                         size = 40.dp,
-                        scale = videoTopScale
+                        scale = leftToolbarScale
                     ) {
                         InterfaceIcon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", Modifier.size(19.dp))
                     }
@@ -375,7 +380,7 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                                     modifier = Modifier
                                         .width(capsuleW)
                                         .graphicsLayer {
-                                            scaleX = videoTopScale()
+                                            scaleX = leftToolbarScale()
                                             scaleY = scaleX
                                         }
                                         .testTag("toolbar_video_details_tabs")
@@ -389,7 +394,7 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                                     width = capsuleW,
                                     height = capsuleH,
                                     fontSize = if (availW < 216.dp) 12.5.sp else 13.5.sp,
-                                    scale = videoTopScale,
+                                    scale = leftToolbarScale,
                                     modifier = Modifier.testTag("toolbar_video_details_tabs")
                                 )
                             }
@@ -399,7 +404,7 @@ fun playbackTime(ms: Long): String = duration((ms.coerceAtLeast(0) / 1000).toInt
                             OolongTopGlassTitlePill(
                                 title = "正在观看",
                                 haze = detailHaze,
-                                scale = videoTopScale
+                                scale = leftToolbarScale
                             )
                         }
                     }
@@ -859,7 +864,9 @@ internal fun VideoDetailsTabs(
     var settleTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(enabled, pages.settledPage) {
         if (enabled) {
-            kotlinx.coroutines.delay(240)
+            kotlinx.coroutines.delay(180)
+            settleTick += 1
+            kotlinx.coroutines.delay(320)
             settleTick += 1
         }
     }
@@ -983,12 +990,13 @@ internal fun VideoDetailsTabs(
         if (showTabs) {
         if (refined) {
             val apple = LocalAppleColors.current
+            val glassConfig = LocalGlassConfig.current
             Column(
                 Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
                     .padding(top = topInset)
-                    .hazeEffect(haze, liquidGlassStyle(LocalGlassConfig.current)) { inputScale = HazeInputScale.Fixed(0.38f) }
+                    .hazeEffect(haze, liquidGlassStyle(glassConfig)) { inputScale = glassHazeInputScale(glassConfig.blurDp) }
                     .background(apple.systemBackground.copy(alpha = 0.72f))
                     .testTag("liquid_video_details_tabs")
             ) {
@@ -1584,9 +1592,11 @@ private suspend fun copyVideoBackdrop(
                 DanmakuLayer(engine, Modifier.clipToBounds().graphicsLayer { alpha = miniDanmakuAlpha(engine.miniDragProgress) }, backdrop = playerBackdrop)
             }
 
+            val darkPlayerTheme = isDarkSurface()
+            val playerInk = playerControlContentColor()
             AnimatedVisibility(visible = (engine.loading || engine.buffering) && !engine.pipPresentation, enter = fadeIn(tween(160)), exit = fadeOut(tween(160)), modifier = Modifier.align(Alignment.Center)) {
                 PlayerLiquidCircleButton(onClick = {}, haze = controlsHaze, size = 48.dp, enabled = false) {
-                    CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(24.dp), color = playerInk, strokeWidth = 2.dp)
                 }
             }
 
@@ -1603,7 +1613,7 @@ private suspend fun copyVideoBackdrop(
                     height = 38.dp,
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
                 ) {
-                    Text(lastGesture, color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                    Text(lastGesture, color = playerInk, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
                 }
             }
 
@@ -1617,7 +1627,7 @@ private suspend fun copyVideoBackdrop(
                         size = 32.dp,
                         modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
                     ) {
-                        InterfaceIcon(Icons.Rounded.OpenInFull, "展开小窗", tint = Color.White, modifier = Modifier.size(17.dp))
+                        InterfaceIcon(Icons.Rounded.OpenInFull, "展开小窗", tint = playerInk, modifier = Modifier.size(17.dp))
                     }
                     PlayerLiquidCircleButton(
                         onClick = onBack,
@@ -1625,7 +1635,7 @@ private suspend fun copyVideoBackdrop(
                         size = 32.dp,
                         modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
                     ) {
-                        InterfaceIcon(Icons.Rounded.Close, "关闭小窗", tint = Color.White, modifier = Modifier.size(17.dp))
+                        InterfaceIcon(Icons.Rounded.Close, "关闭小窗", tint = playerInk, modifier = Modifier.size(17.dp))
                     }
                     PlayerLiquidCircleButton(
                         onClick = engine::toggle,
@@ -1638,7 +1648,7 @@ private suspend fun copyVideoBackdrop(
                             transitionSpec = { (scaleIn(tween(140), 0.78f) + fadeIn(tween(120))) togetherWith (scaleOut(tween(120), 0.78f) + fadeOut(tween(100))) },
                             label = "mini play pause"
                         ) { playing ->
-                            InterfaceIcon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "暂停小窗" else "播放小窗", tint = Color.White, modifier = Modifier.size(26.dp))
+                            InterfaceIcon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "暂停小窗" else "播放小窗", tint = playerInk, modifier = Modifier.size(26.dp))
                         }
                     }
                 }
@@ -1662,7 +1672,15 @@ private suspend fun copyVideoBackdrop(
                             Box(
                                 Modifier
                                     .fillMaxSize()
-                                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = if (liquidPlayer) 0.12f else 0.32f), Color.Transparent, Color.Black.copy(alpha = if (liquidPlayer) 0.24f else 0.48f))))
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color.Black.copy(alpha = if (liquidPlayer) (if (darkPlayerTheme) 0.12f else 0.06f) else 0.32f),
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = if (liquidPlayer) (if (darkPlayerTheme) 0.24f else 0.12f) else 0.48f)
+                                            )
+                                        )
+                                    )
                             )
 
                             // Fullscreen top Liquid Glass back + title capsule
@@ -1681,7 +1699,7 @@ private suspend fun copyVideoBackdrop(
                                         haze = controlsHaze,
                                         size = 40.dp
                                     ) {
-                                        InterfaceIcon(Icons.AutoMirrored.Rounded.ArrowBack, "退出全屏", tint = Color.White, modifier = Modifier.size(20.dp))
+                                        InterfaceIcon(Icons.AutoMirrored.Rounded.ArrowBack, "退出全屏", tint = playerInk, modifier = Modifier.size(20.dp))
                                     }
                                     if (engine.title.isNotBlank()) {
                                         PlayerLiquidPill(
@@ -1690,7 +1708,7 @@ private suspend fun copyVideoBackdrop(
                                             modifier = Modifier.widthIn(max = 460.dp),
                                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 7.dp)
                                         ) {
-                                            Text(engine.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                                            Text(engine.title, color = playerInk, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                                         }
                                     }
                                 }
@@ -1708,7 +1726,7 @@ private suspend fun copyVideoBackdrop(
                                     haze = controlsHaze,
                                     size = 44.dp
                                 ) {
-                                    InterfaceIcon(Icons.Rounded.Replay10, "后退 10 秒", Modifier.size(24.dp), tint = Color.White)
+                                    InterfaceIcon(Icons.Rounded.Replay10, "后退 10 秒", Modifier.size(24.dp), tint = playerInk)
                                 }
                             }
                             PlayerLiquidCircleButton(
@@ -1721,7 +1739,7 @@ private suspend fun copyVideoBackdrop(
                                     transitionSpec = { (scaleIn(tween(140), 0.78f) + fadeIn(tween(120))) togetherWith (scaleOut(tween(120), 0.78f) + fadeOut(tween(100))) },
                                     label = "main play pause"
                                 ) { playing ->
-                                    InterfaceIcon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "暂停" else "播放", Modifier.size(34.dp), tint = Color.White)
+                                    InterfaceIcon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (playing) "暂停" else "播放", Modifier.size(34.dp), tint = playerInk)
                                 }
                             }
                             if (!engine.isLive) {
@@ -1730,7 +1748,7 @@ private suspend fun copyVideoBackdrop(
                                     haze = controlsHaze,
                                     size = 44.dp
                                 ) {
-                                    InterfaceIcon(Icons.Rounded.Forward10, "前进 10 秒", Modifier.size(24.dp), tint = Color.White)
+                                    InterfaceIcon(Icons.Rounded.Forward10, "前进 10 秒", Modifier.size(24.dp), tint = playerInk)
                                 }
                             }
                         }
@@ -1761,7 +1779,7 @@ private suspend fun copyVideoBackdrop(
                                 ) {
                                     Text(
                                         if (engine.isLive) "● 直播中" else "${playbackTime(slider?.toLong() ?: engine.position)} / ${playbackTime(engine.duration)}",
-                                        color = Color.White,
+                                        color = playerInk,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium
                                     )
@@ -1779,7 +1797,7 @@ private suspend fun copyVideoBackdrop(
                                         InterfaceIcon(
                                             if (engine.danmakuEnabled) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff,
                                             if (engine.danmakuEnabled) "关闭弹幕" else "开启弹幕",
-                                            tint = Color.White,
+                                            tint = playerInk,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -1788,7 +1806,7 @@ private suspend fun copyVideoBackdrop(
                                         haze = controlsHaze,
                                         size = controlSize
                                     ) {
-                                        InterfaceIcon(Icons.Rounded.PictureInPictureAlt, "画中画", tint = Color.White, modifier = Modifier.size(17.dp))
+                                        InterfaceIcon(Icons.Rounded.PictureInPictureAlt, "画中画", tint = playerInk, modifier = Modifier.size(17.dp))
                                     }
                                     PlayerLiquidCircleButton(
                                         onClick = { engine.updateFullScreen(!engine.fullScreen) },
@@ -1798,7 +1816,7 @@ private suspend fun copyVideoBackdrop(
                                         InterfaceIcon(
                                             if (engine.fullScreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                                             if (engine.fullScreen) "退出全屏" else "全屏",
-                                            tint = Color.White,
+                                            tint = playerInk,
                                             modifier = Modifier.size(19.dp)
                                         )
                                     }
@@ -1837,7 +1855,10 @@ private suspend fun copyVideoBackdrop(
                                                     .fillMaxWidth(fraction)
                                                     .fillMaxHeight()
                                                     .clip(CircleShape)
-                                                    .background(Color.White.copy(alpha = 0.88f))
+                                                    .background(
+                                                        if (darkPlayerTheme) Color.White.copy(alpha = 0.88f)
+                                                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.90f)
+                                                    )
                                             )
                                         }
                                     },
@@ -1848,7 +1869,7 @@ private suspend fun copyVideoBackdrop(
                                                 .clip(CircleShape)
                                                 .background(
                                                     Brush.verticalGradient(
-                                                        listOf(Color.White, Color.White.copy(alpha = 0.86f))
+                                                        listOf(Color.White, Color.White.copy(alpha = 0.90f))
                                                     )
                                                 )
                                                 .testTag("playback_seek_thumb")
@@ -1867,6 +1888,7 @@ private suspend fun copyVideoBackdrop(
                             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                             .padding(start = 14.dp)
                     ) {
+                        val lockInk = playerControlContentColor(highlighted = locked)
                         val lockPadHorizontal by animateDpAsState(
                             targetValue = if (locked) 14.dp else 10.dp,
                             animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
@@ -1899,7 +1921,7 @@ private suspend fun copyVideoBackdrop(
                                 InterfaceIcon(
                                     if (isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
                                     if (isLocked) "点击解锁" else "锁定控制",
-                                    tint = Color.White,
+                                    tint = lockInk,
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
@@ -1911,7 +1933,7 @@ private suspend fun copyVideoBackdrop(
                                 val labelBlur = blurTransitionModifier(maxBlur = 4.dp, enterDurationMs = 170, exitDurationMs = 120)
                                 Text(
                                     "点击解锁",
-                                    color = Color.White,
+                                    color = lockInk,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,

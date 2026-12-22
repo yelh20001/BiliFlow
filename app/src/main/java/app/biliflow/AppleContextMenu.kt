@@ -223,16 +223,19 @@ fun Modifier.liquidGlassPressPhysics(
     glowStrength: Float = 1f,
     touchPoint: Offset? = null
 ): Modifier = composed {
+    val motion = LocalMotionConfig.current
+    val sx = motion.deformScale(expandScaleX)
+    val sy = motion.deformScale(expandScaleY)
     val progress by animateFloatAsState(
         targetValue = if (pressed) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.56f, stiffness = 420f),
+        animationSpec = motion.jellySpring(380f),
         label = "liquid glass press scale"
     )
     this
         .graphicsLayer {
             val p = progress.coerceAtLeast(0f)
-            scaleX = 1f + (expandScaleX - 1f) * p
-            scaleY = 1f + (expandScaleY - 1f) * p
+            scaleX = (1f + (sx - 1f) * p).coerceIn(0.75f, 1.55f)
+            scaleY = (1f + (sy - 1f) * p).coerceIn(0.75f, 1.55f)
         }
         .liquidGlassTouchFlash(pressed = pressed, shape = shape, glowStrength = glowStrength, touchPoint = touchPoint)
 }
@@ -463,7 +466,7 @@ fun AppleContextMenuOverlay(
                                             maxDisplacement = 28.dp
                                         )
                                         .hazeEffect(haze, liquidGlassStyle(config)) {
-                                            inputScale = HazeInputScale.Fixed(0.38f)
+                                            inputScale = glassHazeInputScale(config.blurDp)
                                         }
                                 } else {
                                     Modifier

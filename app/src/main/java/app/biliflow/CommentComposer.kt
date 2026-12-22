@@ -1,3 +1,4 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package app.biliflow
 
 import androidx.compose.animation.AnimatedContent
@@ -321,7 +322,7 @@ fun LiquidCommentComposerOverlay(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth(widthFraction)
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility.union(WindowInsets.ime))
                 .padding(horizontal = horizontalInset, vertical = bottomSpacing)
                 // NEVER apply scaleX/scaleY on an ancestor of hazeEffect — only alpha + translationY!
                 .graphicsLayer {
@@ -387,7 +388,7 @@ fun LiquidCommentComposerOverlay(
                     val rimStroke = remember(rimStrokePx) { Stroke(width = rimStrokePx) }
                     val expandedTintAlpha = (if (dark) 0.24f else 0.22f) * p
                     val baseTintAlpha = (1f - config.transparency).coerceIn(0.04f, 0.80f)
-                    val blurPx = with(density) { config.blurDp.coerceIn(2f, 32f).dp.toPx() }
+                    val blurPx = with(density) { config.blurDp.coerceIn(0f, 48f).dp.toPx() }
                     val surfaceColor = MaterialTheme.colorScheme.surface
                     Box(
                         Modifier
@@ -452,9 +453,11 @@ fun LiquidCommentComposerOverlay(
                         Box(
                             Modifier
                                 .matchParentSize()
-                                .hazeEffect(haze, if (liquid) liquidGlassStyle(config) else glassStyle()) {
-                                    inputScale = HazeInputScale.Fixed(0.38f)
-                                }
+                                .reliableLiquidHazeEffect(
+                                    haze = haze,
+                                    style = if (liquid) liquidGlassStyle(config) else glassStyle(),
+                                    inputScale = if (liquid) glassHazeInputScale(config.blurDp) else HazeInputScale.Fixed(0.38f)
+                                )
                         )
                         // Layer 2: Live playing video + danmaku backdrop wherever the composer overlaps the video player
                         // (prevents skipping the video and showing hidden comments underneath the player!)

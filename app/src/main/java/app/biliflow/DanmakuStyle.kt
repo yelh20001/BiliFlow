@@ -9,10 +9,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
-data class DanmakuStyle(val opacity: Float = 1f, val outlineDp: Float = 1.5f, val fontScale: Float = 1f,
+data class DanmakuStyle(val opacity: Float = 1f, val outlineDp: Float = 0f, val fontScale: Float = 1f,
     val speed: Float = 1f, val area: Float = .5f, val bottomEnabled: Boolean = true,
     val scrollingEnabled: Boolean = true, val topEnabled: Boolean = true) {
-    fun normalized() = copy(opacity = opacity.valid(1f, 0f..1f), outlineDp = outlineDp.valid(1.5f, 0f..4f),
+    fun normalized() = copy(opacity = opacity.valid(1f, 0f..1f), outlineDp = outlineDp.valid(0f, 0f..4f),
         fontScale = fontScale.valid(1f, .5f..2f), speed = speed.valid(1f, .5f..2f), area = area.valid(.5f, .25f..1f))
     val scrollingLifetime get() = (8000 / normalized().speed).toLong()
     val fixedLifetime get() = (4000 / normalized().speed).toLong()
@@ -20,7 +20,7 @@ data class DanmakuStyle(val opacity: Float = 1f, val outlineDp: Float = 1.5f, va
     fun lanes(height: Float, fontPx: Float) = ((height * normalized().area - fontPx * .4f) / (fontPx * 1.5f)).toInt().coerceAtLeast(0)
 }
 private fun Float.valid(fallback: Float, range: ClosedFloatingPointRange<Float>) = if (isFinite()) coerceIn(range.start, range.endInclusive) else fallback
-fun readDanmakuStyle(prefs: SharedPreferences) = DanmakuStyle(prefs.getFloat("dm_opacity", 1f), prefs.getFloat("dm_outline", 1.5f),
+fun readDanmakuStyle(prefs: SharedPreferences) = DanmakuStyle(prefs.getFloat("dm_opacity", 1f), prefs.getFloat("dm_outline", 0f),
     prefs.getFloat("dm_font", 1f), prefs.getFloat("dm_speed", 1f), prefs.getFloat("dm_area", .5f), prefs.getBoolean("dm_bottom", true),
     prefs.getBoolean("dm_scrolling", true), prefs.getBoolean("dm_top", true)).normalized()
 fun saveDanmakuStyle(prefs: SharedPreferences, style: DanmakuStyle) { with(style.normalized()) {

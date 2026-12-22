@@ -166,8 +166,9 @@ import kotlin.math.roundToInt
             }
         }
     }
-    val railHeight = 50.dp
-    val avatarSize = 36.dp
+    val hf = config.pillHeightScale.coerceIn(0.74f, 1.25f)
+    val railHeight = (50f * hf).coerceIn(38f, 64f).dp
+    val avatarSize = (36f * hf).coerceIn(28f, 44f).dp
     val railShape = CircleShape
 
     val wf = config.pillWidthScale.coerceIn(0.74f, 1.05f)
@@ -203,7 +204,7 @@ import kotlin.math.roundToInt
                                         bezelWidth = 20.dp,
                                         maxDisplacement = 28.dp
                                     )
-                                    .hazeEffect(haze, liquidGlassStyle(config)) { inputScale = HazeInputScale.Fixed(0.38f) }
+                                    .hazeEffect(haze, liquidGlassStyle(config)) { inputScale = glassHazeInputScale(config.blurDp) }
                             } else {
                                 Modifier.clip(railShape).hazeEffect(haze, glassStyle()) { inputScale = HazeInputScale.Fixed(0.38f) }
                             }

@@ -95,13 +95,30 @@ class MainActivity : PlaybackActivity() {
             val model = mainModel
             val style = parseUiStyle(model.uiStyle)
             val accent = AppleAccent.parse(model.accentColor)
-            val glass = GlassConfig(model.glassTransparency, model.glassBlur, model.glassRefraction, model.glassOpticalColor, parseGlassBlurType(model.glassBlurType), model.glassPillWidth)
+            val glass = GlassConfig(
+                transparency = model.glassTransparency,
+                blurDp = model.glassBlur,
+                refraction = model.glassRefraction,
+                lensHeight = model.glassLensHeight,
+                opticalColor = model.glassOpticalColor,
+                blurType = parseGlassBlurType(model.glassBlurType),
+                pillWidthScale = model.glassPillWidth,
+                pillHeightScale = model.glassPillHeight,
+                edgeSlope = model.glassEdgeSlope,
+                dispersion = model.glassDispersion
+            )
+            val motion = MotionConfig(
+                bounce = model.motionBounce,
+                speed = model.motionSpeed,
+                deform = model.motionDeform
+            )
             val backdropBlur = remember { BackdropBlurState() }
             BiliTheme(model.theme, style, accent) {
                 CompositionLocalProvider(
                     LocalInterfaceHdr provides model.interfaceHdr,
                     LocalUiStyle provides style,
                     LocalGlassConfig provides glass,
+                    LocalMotionConfig provides motion,
                     LocalTopEdgeBlur provides model.topEdgeBlur,
                     LocalBackdropBlur provides backdropBlur,
                     LocalEdgeHighlightConfig provides EdgeHighlightConfig(model.uiEdgeHighlight, model.glassRimHighlight)
@@ -127,11 +144,12 @@ class MainActivity : PlaybackActivity() {
             }
         }
     }
-    val appleTokens = remember(dark, accent) { appleColors(dark, accent) }
-    val colors = when {
-        uiStyle == UiStyle.Refined -> appleColorScheme(dark, accent)
-        mode == "white" -> lightColorScheme(primary = Color(0xFF426887), onPrimary = Color.White,
-            primaryContainer = Color(0xFFE9EFF5), onPrimaryContainer = Color(0xFF20394F),
+    val resolvedAccent = remember(context, dark, accent) { resolveAccent(context, dark, accent) }
+    val appleTokens = remember(context, dark, accent) { appleColors(dark, accent, context) }
+    val baseColors = when {
+        uiStyle == UiStyle.Refined -> appleColorScheme(dark, accent, context)
+        mode == "white" -> lightColorScheme(primary = resolvedAccent.accent, onPrimary = resolvedAccent.onAccent,
+            primaryContainer = resolvedAccent.container, onPrimaryContainer = resolvedAccent.onContainer,
             secondary = Color(0xFF526575), onSecondaryContainer = Color(0xFF20394F),
             background = Color.White, surface = Color.White, surfaceContainer = Color(0xFFF5F6F8),
             surfaceContainerLow = Color(0xFFF5F6F8), secondaryContainer = Color(0xFFE9EFF5))
@@ -146,6 +164,13 @@ class MainActivity : PlaybackActivity() {
         dark -> darkColorScheme(primary = Color(0xFFA1C9F2), background = Color(0xFF101418), surface = Color(0xFF101418))
         else -> lightColorScheme(primary = Color(0xFF426887), background = Color(0xFFF8FAFC), surface = Color(0xFFF8FAFC))
     }
+    val colors = baseColors.copy(
+        primary = resolvedAccent.accent,
+        onPrimary = resolvedAccent.onAccent,
+        primaryContainer = resolvedAccent.container,
+        onPrimaryContainer = resolvedAccent.onContainer,
+        inversePrimary = resolvedAccent.inverseAccent
+    )
     val refined = uiStyle == UiStyle.Refined
     CompositionLocalProvider(LocalAppleColors provides appleTokens) {
         MaterialTheme(
@@ -408,8 +433,10 @@ enum class Destination(val label: String, val icon: ImageVector) {
         LaunchedEffect(active, miniMotion.currentState, miniMotion.targetState, miniMotion.isRunning) {
             if (active && !miniMotion.isRunning && !miniMotion.currentState && !miniMotion.targetState) engine.miniRestoring = false
         }
+        val appMotion = LocalMotionConfig.current
         val motionSpec: @Composable Transition.Segment<Boolean>.() -> FiniteAnimationSpec<Dp> = {
-            if (engine.pipPresentation || wasPip || engine.miniHandoff || initialState == targetState) snap() else tween(320, easing = FastOutSlowInEasing)
+            if (engine.pipPresentation || wasPip || engine.miniHandoff || initialState == targetState) snap()
+            else appMotion.smoothSpring(340f)
         }
         val width by miniMotion.animateDp(transitionSpec = motionSpec, label = "mini width") { if (it) miniWidth else screenWidth }
         val height by miniMotion.animateDp(transitionSpec = motionSpec, label = "mini height") { if (it) miniHeight else screenHeight }
@@ -431,10 +458,10 @@ enum class Destination(val label: String, val icon: ImageVector) {
         val sceneOffset = remember { Animatable(if (plainEnter) 1f else 0f) }
         val enterBlurPx = with(density) { 16.dp.toPx() }
         LaunchedEffect(Unit) {
-            if (entering) sceneOpacity.animateTo(1f, tween(280, easing = FastOutSlowInEasing))
+            if (entering) sceneOpacity.animateTo(1f, appMotion.smoothSpring(360f))
             else if (plainEnter) {
-                launch { sceneOpacity.animateTo(1f, tween(220, easing = FastOutSlowInEasing)) }
-                launch { sceneOffset.animateTo(0f, tween(260, easing = FastOutSlowInEasing)) }
+                launch { sceneOpacity.animateTo(1f, appMotion.smoothSpring(380f)) }
+                launch { sceneOffset.animateTo(0f, appMotion.smoothSpring(320f)) }
             }
         }
         savedScenes.SaveableStateProvider(route.key) {
@@ -480,7 +507,8 @@ enum class Destination(val label: String, val icon: ImageVector) {
             LiveScreen(roomId, model, onBack = { selectedLive = null })
         }
     }
-    AnimatedOverlayRoute(if (loginOpen) Unit else null, modifier = Modifier.fillMaxSize().zIndex(2f), enter = AppMotion.ModalEnter, exit = AppMotion.ModalExit) {
+    val loginMotion = LocalMotionConfig.current
+    AnimatedOverlayRoute(if (loginOpen) Unit else null, modifier = Modifier.fillMaxSize().zIndex(2f), enter = AppMotion.modalEnter(loginMotion), exit = AppMotion.modalExit(loginMotion)) {
         PredictiveBackSurface(enabled = loginOpen, onBack = { loginOpen = false }) {
             LoginScreen(model, { loginOpen = false }) {
                 webLogin = true
@@ -518,11 +546,19 @@ enum class Destination(val label: String, val icon: ImageVector) {
             transparency = model.glassTransparency,
             blurDp = model.glassBlur,
             refraction = model.glassRefraction,
+            lensHeight = model.glassLensHeight,
+            edgeSlope = model.glassEdgeSlope,
+            dispersion = model.glassDispersion,
             pillWidthScale = model.glassPillWidth,
+            pillHeightScale = model.glassPillHeight,
             onTransparencyChange = model::updateGlassTransparency,
             onBlurChange = model::updateGlassBlur,
             onRefractionChange = model::updateGlassRefraction,
+            onLensHeightChange = model::updateGlassLensHeight,
+            onEdgeSlopeChange = model::updateGlassEdgeSlope,
+            onDispersionChange = model::updateGlassDispersion,
             onPillWidthChange = model::updateGlassPillWidth,
+            onPillHeightChange = model::updateGlassPillHeight,
             onReset = model::resetGlassConfig,
             onDismiss = { glassSettingsOpen = false }
         )
@@ -843,10 +879,13 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
     val interactionSource = remember { MutableInteractionSource() }
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val view = androidx.compose.ui.platform.LocalView.current
+    val cardMotion = LocalMotionConfig.current
+    val currentCardMotion by rememberUpdatedState(cardMotion)
     val triggerPressDown: (Offset) -> Unit = { pos ->
         lastTouchPoint[0] = pos
         cardGestureScope.launch {
-            pressScaleAnim.animateTo(0.972f, AppleMotion.snappy())
+            val m = currentCardMotion
+            pressScaleAnim.animateTo(m.deformScale(0.968f), m.jellySpring(480f))
         }
         cardGestureScope.launch {
             touchFlashAnim.snapTo(0f)
@@ -856,7 +895,10 @@ fun videoFeedSubtitle(model: MainViewModel) = if (model.query.isNotBlank()) "“
     }
     val triggerPressRelease: () -> Unit = {
         if (pressScaleAnim.targetValue != 1f) {
-            cardGestureScope.launch { pressScaleAnim.animateTo(1f, AppleMotion.snappy()) }
+            cardGestureScope.launch {
+                val m = currentCardMotion
+                pressScaleAnim.animateTo(1f, m.jellySpring(460f))
+            }
         }
     }
     val triggerOpen: () -> Unit = {

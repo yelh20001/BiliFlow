@@ -97,14 +97,15 @@ import kotlin.math.roundToInt
 
     // Permanent bars that smoothly compact on downward scroll & expand on upward scroll
     // Driven via Animatable + snapshotFlow so flipping chrome.compact causes ZERO HomeShell recomposition!
+    val motion = LocalMotionConfig.current
     val compactProgressAnim = remember { Animatable(0f) }
-    LaunchedEffect(chrome, tab, searchOpen) {
+    LaunchedEffect(chrome, tab, searchOpen, motion) {
         snapshotFlow { chrome.compact && tab in 0..2 && !searchOpen }
             .distinctUntilChanged()
             .collectLatest { isCompact ->
                 compactProgressAnim.animateTo(
                     targetValue = if (isCompact) 1f else 0f,
-                    animationSpec = spring(dampingRatio = 1f, stiffness = 360f)
+                    animationSpec = motion.smoothSpring(360f)
                 )
             }
     }
@@ -125,15 +126,15 @@ import kotlin.math.roundToInt
         // layer in place and fade the pages covering it.
         coroutineScope {
             for (page in tabOrder.drop(incomingIndex + 1)) {
-                launch { pageAlphas[page].animateTo(0f, tween(210, easing = FastOutSlowInEasing)) }
+                launch { pageAlphas[page].animateTo(0f, motion.smoothSpring(440f)) }
             }
-            incoming.animateTo(1f, tween(210, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+            incoming.animateTo(1f, motion.smoothSpring(400f))
         }
         for (page in tabOrder.take(incomingIndex)) pageAlphas[page].snapTo(0f)
     }
     val searchExpand by animateFloatAsState(
         targetValue = if (searchOpen && tab == 1) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+        animationSpec = motion.jellySpring(380f),
         label = "continuous search morph"
     )
     val searchFocus = remember { FocusRequester() }
@@ -261,6 +262,10 @@ import kotlin.math.roundToInt
             ) {
                 val barMaxWidth = maxWidth
                 val topBarScale: () -> Float = { 1f - 0.14f * compactProgressState.value.coerceIn(0f, 1f) }
+                // On tablet widths where the Dynamic tab uses a centered single column (680..899dp),
+                // outer edge buttons sit in a permanently blank margin with no feed cards behind them.
+                val dynamicBlankMargin = tab == 2 && barMaxWidth.value >= 760f && dynamicColumns(barMaxWidth.value.toInt()) == 1
+                val edgeActionScale: () -> Float = if (dynamicBlankMargin) { { 1f } } else topBarScale
 
                 if (refined && (tab != 1 || searchExpand < 0.40f)) {
                     val headerAlpha = if (tab == 1) (1f - searchExpand / 0.40f).coerceIn(0f, 1f) else 1f
@@ -291,7 +296,7 @@ import kotlin.math.roundToInt
                             val refreshing = if (tab == 0) model.liveLoading || model.followedLiveLoading else model.dynamicLoading
                             LiquidGlassCircleButton(
                                 onClick = { if (tab == 0) { model.loadFollowedLive(); model.loadLive() } else model.loadDynamic() },
-                                haze = haze, enabled = !refreshing, size = 40.dp, scale = topBarScale
+                                haze = haze, enabled = !refreshing, size = 40.dp, scale = edgeActionScale
                             ) {
                                 SpinningRefreshIcon(refreshing, if (tab == 0) "刷新直播" else "刷新动态", Modifier.size(19.dp))
                             }
@@ -310,7 +315,7 @@ import kotlin.math.roundToInt
                         haze = haze,
                         enabled = !refreshing,
                         size = 44.dp,
-                        scale = topBarScale,
+                        scale = edgeActionScale,
                         modifier = Modifier.align(Alignment.CenterStart)
                     ) {
                         SpinningRefreshIcon(refreshing, if (tab == 2) "刷新动态" else "刷新直播", Modifier.size(20.dp))
@@ -400,9 +405,10 @@ import kotlin.math.roundToInt
                                                     touchAlpha = searchTouchAlpha,
                                                     rippleProgress = searchTouch.rippleProgress,
                                                     bezelWidth = 20.dp,
-                                                    maxDisplacement = 28.dp
+                                                    maxDisplacement = 28.dp,
+                                                    haze = haze
                                                 )
-                                                .hazeEffect(haze, liquidGlassStyle(glassConfig)) { inputScale = HazeInputScale.Fixed(0.38f) }
+                                                .reliableLiquidHazeEffect(haze, liquidGlassStyle(glassConfig), glassHazeInputScale(glassConfig.blurDp))
                                         } else {
                                             Modifier.clip(CircleShape).hazeEffect(haze, glassStyle()) { inputScale = HazeInputScale.Fixed(0.38f) }
                                         }

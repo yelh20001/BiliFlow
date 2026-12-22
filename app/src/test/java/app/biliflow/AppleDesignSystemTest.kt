@@ -28,11 +28,18 @@ class AppleDesignSystemTest {
         assertEquals(AppleAccent.Rose, AppleAccent.parse("rose"))
         assertEquals(AppleAccent.Teal, AppleAccent.parse("teal"))
         assertEquals(AppleAccent.Indigo, AppleAccent.parse("indigo"))
+        assertEquals(AppleAccent.DynamicPrimary, AppleAccent.parse("dynamic_primary"))
+        assertEquals(AppleAccent.DynamicVibrant, AppleAccent.parse("dynamic_vibrant"))
         assertEquals(AppleAccent.Blue, AppleAccent.parse("invalid"))
+        assertTrue(AppleAccent.dynamicEntries.size >= 6)
+        assertTrue(AppleAccent.curatedEntries.size >= 6)
 
         AppleAccent.entries.forEach { accent ->
             assertNotEquals(accent.light, accent.dark)
             assertNotEquals(accent.lightContainer, accent.darkContainer)
+            val resolvedLight = resolveAccent(null, dark = false, accent = accent)
+            val resolvedDark = resolveAccent(null, dark = true, accent = accent)
+            assertNotEquals(resolvedLight.accent, resolvedDark.accent)
         }
     }
 

@@ -370,8 +370,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val videoScenes = VideoSceneCache()
     var preferredQuality by mutableIntStateOf(prefs.getInt("preferred_quality", 0)); private set
     var qualityChangeNotice by mutableStateOf(prefs.getBoolean("quality_change_notice", false)); private set
-    var doubleColumn by mutableStateOf(prefs.getBoolean("double_column", false)); private set
-    var toolbarVideoTabs by mutableStateOf(prefs.getBoolean("toolbar_video_tabs", false)); private set
+    var doubleColumn by mutableStateOf(prefs.getBoolean("double_column", true)); private set
+    var toolbarVideoTabs by mutableStateOf(prefs.getBoolean("toolbar_video_tabs", true)); private set
     var playerTopToolbarBelow by mutableStateOf(prefs.getBoolean("player_top_toolbar_below", true)); private set
     var playerAmbientLight by mutableStateOf(prefs.getBoolean("player_ambient_light", true)); private set
     var interfaceHdr by mutableStateOf(prefs.getBoolean("interface_hdr", false)); private set
@@ -395,16 +395,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var popularMode by mutableStateOf(false); private set
     var theme by mutableStateOf(prefs.getString("theme", "system") ?: "system"); private set
     var uiStyle by mutableStateOf(prefs.getString("ui_style", "liquid") ?: "liquid"); private set
-    var accentColor by mutableStateOf(prefs.getString("apple_accent", "blue") ?: "blue"); private set
+    var accentColor by mutableStateOf(prefs.getString("apple_accent", "dynamic_primary") ?: "dynamic_primary"); private set
     var uiEdgeHighlight by mutableStateOf(prefs.getBoolean("ui_edge_highlight", true)); private set
     var topEdgeBlur by mutableStateOf(prefs.getBoolean("top_edge_blur", true)); private set
-    var glassRimHighlight by mutableStateOf(prefs.getBoolean("glass_rim_highlight", true)); private set
-    var glassTransparency by mutableFloatStateOf(prefs.getFloat("glass_transparency_v3", 0.56f).coerceIn(0.20f, 0.96f)); private set
-    var glassBlur by mutableFloatStateOf(prefs.getFloat("glass_blur_v3", 2f).coerceIn(2f, 32f)); private set
+    var glassRimHighlight by mutableStateOf(prefs.getBoolean("glass_rim_highlight", false)); private set
+    var glassTransparency by mutableFloatStateOf(prefs.getFloat("glass_transparency_v3", 0.47f).coerceIn(0.20f, 0.96f)); private set
+    var glassBlur by mutableFloatStateOf(prefs.getFloat("glass_blur_v3", 2.3f).coerceIn(0f, 48f)); private set
     var glassRefraction by mutableFloatStateOf(prefs.getFloat("glass_refraction_v3", 0.82f).coerceIn(0f, 1f)); private set
+    var glassLensHeight by mutableFloatStateOf(prefs.getFloat("glass_lens_height_v1", 0.36f).coerceIn(0.15f, 1f)); private set
+    var glassEdgeSlope by mutableFloatStateOf(prefs.getFloat("glass_edge_slope", 0.91f).coerceIn(0f, 1f)); private set
+    var glassDispersion by mutableFloatStateOf(prefs.getFloat("glass_dispersion", 0.50f).coerceIn(0f, 1f)); private set
     var glassOpticalColor by mutableStateOf(prefs.getBoolean("glass_optical_color", true)); private set
     var glassBlurType by mutableStateOf(prefs.getString("glass_blur_type", "gaussian") ?: "gaussian"); private set
-    var glassPillWidth by mutableFloatStateOf(prefs.getFloat("glass_pill_width", 0.86f).coerceIn(0.74f, 1.05f)); private set
+    var glassPillWidth by mutableFloatStateOf(prefs.getFloat("glass_pill_width", 0.78f).coerceIn(0.74f, 1.05f)); private set
+    var glassPillHeight by mutableFloatStateOf(prefs.getFloat("glass_pill_height", 0.90f).coerceIn(0.74f, 1.25f)); private set
+    var motionPreset by mutableStateOf(prefs.getString("motion_preset", "custom") ?: "custom"); private set
+    var motionBounce by mutableFloatStateOf(prefs.getFloat("motion_bounce", 0.0f).coerceIn(0f, 1f)); private set
+    var motionSpeed by mutableFloatStateOf(prefs.getFloat("motion_speed", 0.96f).coerceIn(0.6f, 1.5f)); private set
+    var motionDeform by mutableFloatStateOf(prefs.getFloat("motion_deform", 1.25f).coerceIn(0f, 2f)); private set
     var favorites by mutableStateOf(readList("favorites")); private set
     var history by mutableStateOf(readList("history")); private set
     var recentMentions by mutableStateOf(readRecentMentions()); private set
@@ -530,12 +538,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateTopEdgeBlur(value: Boolean) { topEdgeBlur = value; prefs.edit().putBoolean("top_edge_blur", value).apply() }
     fun updateGlassRimHighlight(value: Boolean) { glassRimHighlight = value; prefs.edit().putBoolean("glass_rim_highlight", value).apply() }
     fun updateGlassTransparency(value: Float) { val v = value.coerceIn(0.20f, 0.96f); glassTransparency = v; prefs.edit().putFloat("glass_transparency_v3", v).apply() }
-    fun updateGlassBlur(value: Float) { val v = value.coerceIn(2f, 32f); glassBlur = v; prefs.edit().putFloat("glass_blur_v3", v).apply() }
+    fun updateGlassBlur(value: Float) { val v = value.coerceIn(0f, 48f); glassBlur = v; prefs.edit().putFloat("glass_blur_v3", v).apply() }
     fun updateGlassRefraction(value: Float) { val v = value.coerceIn(0f, 1f); glassRefraction = v; prefs.edit().putFloat("glass_refraction_v3", v).apply() }
+    fun updateGlassLensHeight(value: Float) { val v = value.coerceIn(0.15f, 1f); glassLensHeight = v; prefs.edit().putFloat("glass_lens_height_v1", v).apply() }
+    fun updateGlassEdgeSlope(value: Float) { val v = value.coerceIn(0f, 1f); glassEdgeSlope = v; prefs.edit().putFloat("glass_edge_slope", v).apply() }
+    fun updateGlassDispersion(value: Float) { val v = value.coerceIn(0f, 1f); glassDispersion = v; prefs.edit().putFloat("glass_dispersion", v).apply() }
     fun updateGlassOpticalColor(value: Boolean) { glassOpticalColor = value; prefs.edit().putBoolean("glass_optical_color", value).apply() }
     fun updateGlassBlurType(value: String) { glassBlurType = value; prefs.edit().putString("glass_blur_type", value).apply() }
     fun updateGlassPillWidth(value: Float) { val v = value.coerceIn(0.74f, 1.05f); glassPillWidth = v; prefs.edit().putFloat("glass_pill_width", v).apply() }
-    fun resetGlassConfig() { updateGlassTransparency(0.56f); updateGlassBlur(2f); updateGlassRefraction(0.82f); updateGlassOpticalColor(true); updateGlassBlurType("gaussian"); updateGlassPillWidth(0.86f) }
+    fun updateGlassPillHeight(value: Float) { val v = value.coerceIn(0.74f, 1.25f); glassPillHeight = v; prefs.edit().putFloat("glass_pill_height", v).apply() }
+    fun applyMotionPreset(preset: MotionPreset) {
+        motionPreset = preset.preference
+        motionBounce = preset.bounce
+        motionSpeed = preset.speed
+        motionDeform = preset.deform
+        prefs.edit()
+            .putString("motion_preset", preset.preference)
+            .putFloat("motion_bounce", preset.bounce)
+            .putFloat("motion_speed", preset.speed)
+            .putFloat("motion_deform", preset.deform)
+            .apply()
+    }
+    fun updateMotionBounce(value: Float) {
+        val v = value.coerceIn(0f, 1f)
+        motionBounce = v
+        motionPreset = "custom"
+        prefs.edit().putFloat("motion_bounce", v).putString("motion_preset", "custom").apply()
+    }
+    fun updateMotionSpeed(value: Float) {
+        val v = value.coerceIn(0.6f, 1.5f)
+        motionSpeed = v
+        motionPreset = "custom"
+        prefs.edit().putFloat("motion_speed", v).putString("motion_preset", "custom").apply()
+    }
+    fun updateMotionDeform(value: Float) {
+        val v = value.coerceIn(0f, 2f)
+        motionDeform = v
+        motionPreset = "custom"
+        prefs.edit().putFloat("motion_deform", v).putString("motion_preset", "custom").apply()
+    }
+    fun resetMotionConfig() {
+        motionPreset = "custom"
+        motionBounce = 0.0f
+        motionSpeed = 0.96f
+        motionDeform = 1.25f
+        prefs.edit()
+            .putString("motion_preset", "custom")
+            .putFloat("motion_bounce", 0.0f)
+            .putFloat("motion_speed", 0.96f)
+            .putFloat("motion_deform", 1.25f)
+            .apply()
+    }
+    fun resetGlassConfig() {
+        updateGlassTransparency(0.47f)
+        updateGlassBlur(2.3f)
+        updateGlassRefraction(0.82f)
+        updateGlassLensHeight(0.36f)
+        updateGlassEdgeSlope(0.91f)
+        updateGlassDispersion(0.50f)
+        updateGlassOpticalColor(true)
+        updateGlassBlurType("gaussian")
+        updateGlassPillWidth(0.78f)
+        updateGlassPillHeight(0.90f)
+    }
     fun updatePreferredQuality(value: Int) { preferredQuality = value; prefs.edit().putInt("preferred_quality", value).apply() }
     fun updateQualityChangeNotice(value: Boolean) { qualityChangeNotice = value; prefs.edit().putBoolean("quality_change_notice", value).apply() }
     fun updateMiniDragging(value: Boolean) { miniDragging = value; prefs.edit().putBoolean("mini_dragging", value).apply() }

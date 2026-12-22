@@ -64,6 +64,7 @@ fun AppleSwitch(
     enabled: Boolean = true
 ) {
     val apple = LocalAppleColors.current
+    val motion = LocalMotionConfig.current
     val view = LocalView.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -74,23 +75,23 @@ fun AppleSwitch(
             checked -> apple.systemGreen
             else -> if (apple.isDark) Color(0xFF39393D) else Color(0xFFE9E9EA)
         },
-        animationSpec = tween(180),
+        animationSpec = motion.smoothSpring(440f),
         label = "apple switch track"
     )
     // Enlarged liquid glass thumb expands past BOTH top and bottom of the 31dp track when pressed
     val thumbWidth by animateDpAsState(
-        targetValue = if (pressed && enabled) 36.dp else 27.dp,
-        animationSpec = AppleMotion.bouncy(),
+        targetValue = if (pressed && enabled) (27f * motion.deformScale(1.33f)).coerceIn(27f, 40f).dp else 27.dp,
+        animationSpec = motion.jellySpring(400f),
         label = "apple switch thumb width"
     )
     val thumbHeight by animateDpAsState(
-        targetValue = if (pressed && enabled) 35.dp else 27.dp,
-        animationSpec = AppleMotion.bouncy(),
+        targetValue = if (pressed && enabled) (27f * motion.deformScale(1.30f)).coerceIn(27f, 38f).dp else 27.dp,
+        animationSpec = motion.jellySpring(400f),
         label = "apple switch thumb height"
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) (47.dp - thumbWidth) else 0.dp,
-        animationSpec = AppleMotion.snappy(),
+        animationSpec = motion.snappySpring(480f),
         label = "apple switch thumb"
     )
     val thumbFill by animateColorAsState(
@@ -99,7 +100,7 @@ fun AppleSwitch(
             pressed -> Color.White.copy(alpha = 0.86f)
             else -> Color.White
         },
-        animationSpec = tween(120),
+        animationSpec = motion.smoothSpring(520f),
         label = "apple switch thumb fill"
     )
     Box(
@@ -170,22 +171,23 @@ fun AppleSegmentedControl(
                 .fillMaxSize()
                 .padding(3.dp)
         ) {
+            val segMotion = LocalMotionConfig.current
             val count = options.size.coerceAtLeast(1)
             val segmentWidth = maxWidth / count
             val indicatorOffset by animateDpAsState(
                 targetValue = segmentWidth * safeIndex,
-                animationSpec = AppleMotion.interactive(),
+                animationSpec = segMotion.interactiveSpring(420f),
                 label = "apple segment indicator"
             )
             var anyPressed by remember { mutableStateOf(false) }
             val pressScaleX by animateFloatAsState(
-                targetValue = if (anyPressed) 1.08f else 1f,
-                animationSpec = AppleMotion.bouncy(),
+                targetValue = if (anyPressed) segMotion.deformScale(1.08f) else 1f,
+                animationSpec = segMotion.jellySpring(380f),
                 label = "apple segment scaleX"
             )
             val pressScaleY by animateFloatAsState(
-                targetValue = if (anyPressed) 1.30f else 1f,
-                animationSpec = AppleMotion.bouncy(),
+                targetValue = if (anyPressed) segMotion.deformScale(1.30f) else 1f,
+                animationSpec = segMotion.jellySpring(380f),
                 label = "apple segment scaleY"
             )
             Box(
@@ -596,10 +598,11 @@ fun AppleFloatingTabBar(
 ) {
     val apple = LocalAppleColors.current
     val config = LocalGlassConfig.current
+    val motion = LocalMotionConfig.current
     val haptic = LocalHapticFeedback.current
     val compactState = animateFloatAsState(
         targetValue = if (compact) 1f else 0f,
-        animationSpec = AppleMotion.smooth(),
+        animationSpec = motion.smoothSpring(360f),
         label = "apple tabbar compact"
     )
     val barScale: () -> Float = { 1f - 0.14f * compactState.value.coerceIn(0f, 1f) }
@@ -614,6 +617,8 @@ fun AppleFloatingTabBar(
         contentAlignment = Alignment.Center
     ) {
         val wf = config.pillWidthScale.coerceIn(0.74f, 1.05f)
+        val hf = config.pillHeightScale.coerceIn(0.74f, 1.25f)
+        val barHeight = (58f * hf).coerceIn(44f, 74f).dp
         Row(
             modifier = Modifier
                 .widthIn(max = (358f * wf).coerceIn(272f, 440f).dp)
@@ -628,20 +633,19 @@ fun AppleFloatingTabBar(
                 modifier = Modifier.weight(1f),
                 contentModifier = Modifier
                     .fillMaxWidth()
-                    .height(58.dp),
+                    .height(barHeight),
                 backdrop = {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .liquidOpticalRefraction(
-                                cornerRadius = 29.dp,
+                                cornerRadius = barHeight / 2,
                                 config = config,
                                 bezelWidth = 22.dp,
-                                maxDisplacement = 30.dp
+                                maxDisplacement = 30.dp,
+                                haze = haze
                             )
-                            .hazeEffect(haze, liquidGlassStyle(config)) {
-                                inputScale = HazeInputScale.Fixed(0.38f)
-                            }
+                            .reliableLiquidHazeEffect(haze, liquidGlassStyle(config), glassHazeInputScale(config.blurDp))
                             .liquidGlassRimHighlight(CircleShape, width = 0.9.dp, intensity = 1.0f)
                     )
                 }
@@ -655,18 +659,18 @@ fun AppleFloatingTabBar(
                     val slotWidth = maxWidth / destinations.size
                     val lensOffset by animateDpAsState(
                         targetValue = slotWidth * safeSelected,
-                        animationSpec = AppleMotion.interactive(),
+                        animationSpec = motion.interactiveSpring(420f),
                         label = "apple tab lens"
                     )
                     var tabPressed by remember { mutableStateOf(false) }
                     val lensScaleX by animateFloatAsState(
-                        targetValue = if (tabPressed) 1.12f else 1f,
-                        animationSpec = AppleMotion.bouncy(),
+                        targetValue = if (tabPressed) motion.deformScale(1.12f) else 1f,
+                        animationSpec = motion.jellySpring(380f),
                         label = "apple tab lens scaleX"
                     )
                     val lensScaleY by animateFloatAsState(
-                        targetValue = if (tabPressed) 1.26f else 1f,
-                        animationSpec = AppleMotion.bouncy(),
+                        targetValue = if (tabPressed) motion.deformScale(1.26f) else 1f,
+                        animationSpec = motion.jellySpring(380f),
                         label = "apple tab lens scaleY"
                     )
                     val density = LocalDensity.current

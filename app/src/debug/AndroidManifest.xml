@@ -6,5 +6,9 @@
         <activity android:name=".DynamicProbeActivity" android:exported="true" />
         <activity android:name=".StreamProbeActivity" android:exported="true" />
         <activity android:name=".GlassFixtureActivity" android:exported="true" />
+        <activity
+            android:name=".UiStudioActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode" />
     </application>
 </manifest>

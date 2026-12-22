@@ -45,6 +45,7 @@ import dev.chrisbanes.haze.hazeEffect
     onRevealUnderneath: ((Boolean) -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
+    val motion = LocalMotionConfig.current
     val progress = remember { Animatable(0f) }
     val exit = remember { Animatable(0f) }
     var committed by remember { mutableStateOf(false) }
@@ -54,7 +55,7 @@ import dev.chrisbanes.haze.hazeEffect
     }
     LaunchedEffect(resetKey) {
         if (committed && retainedDestination) {
-            progress.animateTo(0f, tween(160))
+            progress.animateTo(0f, motion.smoothSpring(460f))
             exit.snapTo(0f)
             committed = false
             revealCallback?.invoke(false)
@@ -79,7 +80,7 @@ import dev.chrisbanes.haze.hazeEffect
                 // Keep the same playing TextureView until the last exit frame is presented.
                 // Do not snap gesture progress to 1, clear the player, or reset its layer on release.
                 withContext(NonCancellable) {
-                    exit.animateTo(1f, tween(220))
+                    exit.animateTo(1f, motion.smoothSpring(400f))
                     withFrameNanos { }; withFrameNanos { }
                     callback()
                 }
@@ -89,7 +90,7 @@ import dev.chrisbanes.haze.hazeEffect
             }
         } catch (cancelled: CancellationException) {
             if (!committed) withContext(NonCancellable) {
-                progress.animateTo(0f, spring(dampingRatio = .85f, stiffness = 600f))
+                progress.animateTo(0f, motion.interactiveSpring(540f))
                 revealCallback?.invoke(false)
             }
             throw cancelled

@@ -66,13 +66,14 @@ suspend fun BiliApi.accountVideos(kind: String, id: Long, page: Int, folder: Lon
         finally { loading = false }
     }
     val count = if (title == "账号收藏夹" && folder == null) folders.size else videos.size
+    val libMotion = LocalMotionConfig.current
     AnimatedContent(
         targetState = folder,
         transitionSpec = {
             val forward = targetState != null
             val dir = if (forward) 1 else -1
-            (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { dir * it / 4 } + fadeIn(tween(200))) togetherWith
-                (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -dir * it / 5 } + fadeOut(tween(150)))
+            (slideInHorizontally(libMotion.smoothSpring(340f)) { dir * it / 4 } + fadeIn(libMotion.smoothSpring(380f))) togetherWith
+                (slideOutHorizontally(libMotion.smoothSpring(380f)) { -dir * it / 5 } + fadeOut(libMotion.smoothSpring(420f)))
         },
         label = "account folder transition"
     ) { currentFolder ->

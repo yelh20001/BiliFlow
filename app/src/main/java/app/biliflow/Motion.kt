@@ -29,29 +29,40 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object AppMotion {
-    val PageEnter: EnterTransition =
-        slideInHorizontally(tween(250, easing = FastOutSlowInEasing)) { it / 4 } +
-            fadeIn(tween(200, easing = FastOutSlowInEasing))
+    fun pageEnter(motion: MotionConfig = MotionConfig()): EnterTransition =
+        slideInHorizontally(motion.smoothSpring(320f)) { it / 4 } +
+            scaleIn(motion.smoothSpring(340f), initialScale = 0.96f) +
+            fadeIn(motion.smoothSpring(380f))
 
-    val PageExit: ExitTransition =
-        slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 5 } +
-            fadeOut(tween(160, easing = FastOutSlowInEasing))
+    fun pageExit(motion: MotionConfig = MotionConfig()): ExitTransition =
+        slideOutHorizontally(motion.smoothSpring(360f)) { it / 5 } +
+            scaleOut(motion.smoothSpring(380f), targetScale = 0.97f) +
+            fadeOut(motion.smoothSpring(440f))
 
-    val ModalEnter: EnterTransition =
-        slideInVertically(tween(250, easing = FastOutSlowInEasing)) { it / 6 } +
-            fadeIn(tween(200, easing = FastOutSlowInEasing))
+    fun modalEnter(motion: MotionConfig = MotionConfig()): EnterTransition =
+        slideInVertically(motion.jellySpring(310f)) { it / 6 } +
+            scaleIn(motion.jellySpring(320f), initialScale = 0.94f) +
+            fadeIn(motion.smoothSpring(380f))
 
-    val ModalExit: ExitTransition =
-        slideOutVertically(tween(190, easing = FastOutSlowInEasing)) { it / 8 } +
-            fadeOut(tween(150, easing = FastOutSlowInEasing))
+    fun modalExit(motion: MotionConfig = MotionConfig()): ExitTransition =
+        slideOutVertically(motion.smoothSpring(380f)) { it / 8 } +
+            scaleOut(motion.smoothSpring(400f), targetScale = 0.96f) +
+            fadeOut(motion.smoothSpring(440f))
 
-    val FastActionEnter: EnterTransition =
-        fadeIn(tween(170, easing = FastOutSlowInEasing)) +
-            scaleIn(tween(170, easing = FastOutSlowInEasing), initialScale = 0.84f)
+    fun fastActionEnter(motion: MotionConfig = MotionConfig()): EnterTransition =
+        fadeIn(motion.smoothSpring(420f)) +
+            scaleIn(motion.jellySpring(460f), initialScale = 0.80f)
 
-    val FastActionExit: ExitTransition =
-        fadeOut(tween(130, easing = FastOutSlowInEasing)) +
-            scaleOut(tween(130, easing = FastOutSlowInEasing), targetScale = 0.84f)
+    fun fastActionExit(motion: MotionConfig = MotionConfig()): ExitTransition =
+        fadeOut(motion.smoothSpring(460f)) +
+            scaleOut(motion.smoothSpring(480f), targetScale = 0.84f)
+
+    val PageEnter: EnterTransition get() = pageEnter()
+    val PageExit: ExitTransition get() = pageExit()
+    val ModalEnter: EnterTransition get() = modalEnter()
+    val ModalExit: ExitTransition get() = modalExit()
+    val FastActionEnter: EnterTransition get() = fastActionEnter()
+    val FastActionExit: ExitTransition get() = fastActionExit()
 }
 
 /** Shrinks on upward content scroll and restores on a deliberate downward scroll. */
@@ -133,17 +144,18 @@ fun Modifier.gpuBlur(
 fun <T> AnimatedOverlayRoute(
     target: T?,
     modifier: Modifier = Modifier,
-    enter: EnterTransition = AppMotion.PageEnter,
-    exit: ExitTransition = AppMotion.PageExit,
+    enter: EnterTransition? = null,
+    exit: ExitTransition? = null,
     content: @Composable (T) -> Unit
 ) {
+    val motion = LocalMotionConfig.current
     var retained by remember { mutableStateOf(target) }
     if (target != null) retained = target
     AnimatedVisibility(
         visible = target != null,
         modifier = modifier,
-        enter = enter,
-        exit = exit
+        enter = enter ?: AppMotion.pageEnter(motion),
+        exit = exit ?: AppMotion.pageExit(motion)
     ) {
         retained?.let { value ->
             val blurMod = blurTransitionModifier(maxBlur = 7.dp, enterDurationMs = 220, exitDurationMs = 150)
@@ -172,14 +184,15 @@ fun AnimatedVisibilityScope.blurTransitionModifier(
     @Suppress("UNUSED_PARAMETER") edgeTreatment: BlurredEdgeTreatment = BlurredEdgeTreatment.Unbounded
 ): Modifier {
     val density = LocalDensity.current
+    val motion = LocalMotionConfig.current
     val maxPx = with(density) { maxBlur.toPx() }
     val radiusState = transition.animateFloat(
         transitionSpec = {
             when {
                 EnterExitState.PreEnter isTransitioningTo EnterExitState.Visible ->
-                    tween(enterDurationMs, easing = FastOutSlowInEasing)
+                    motion.smoothSpring(360f)
                 else ->
-                    tween(exitDurationMs, easing = FastOutSlowInEasing)
+                    motion.smoothSpring(440f)
             }
         },
         label = "transition blur px"
@@ -200,6 +213,7 @@ fun Modifier.blurPulse(
     @Suppress("UNUSED_PARAMETER") edgeTreatment: BlurredEdgeTreatment = BlurredEdgeTreatment.Unbounded
 ): Modifier = composed {
     val density = LocalDensity.current
+    val motion = LocalMotionConfig.current
     val maxPx = with(density) { maxBlur.toPx() }
     var mounted by remember { mutableStateOf(false) }
     val radius = remember { Animatable(0f) }
@@ -208,7 +222,7 @@ fun Modifier.blurPulse(
             mounted = true
         } else {
             radius.snapTo(maxPx)
-            radius.animateTo(0f, tween(durationMs, easing = FastOutSlowInEasing))
+            radius.animateTo(0f, motion.smoothSpring(360f))
         }
     }
     Modifier.gpuBlur { radius.value }
@@ -223,6 +237,7 @@ fun SpinningRefreshIcon(
     tint: Color = Color.Unspecified
 ) {
     val rotation = remember { Animatable(0f) }
+    val motion = LocalMotionConfig.current
     LaunchedEffect(loading) {
         if (loading) {
             while (true) {
@@ -235,10 +250,9 @@ fun SpinningRefreshIcon(
             val remainder = rotation.value % 360f
             if (remainder > 1f) {
                 val remaining = 360f - remainder
-                val duration = ((remaining / 360f) * 380f).toInt().coerceIn(110, 380)
                 rotation.animateTo(
                     targetValue = rotation.value + remaining,
-                    animationSpec = tween(durationMillis = duration, easing = FastOutSlowInEasing)
+                    animationSpec = motion.snappySpring(380f)
                 )
             }
             rotation.snapTo(0f)
@@ -258,9 +272,11 @@ fun Modifier.pressScale(
     pressedScale: Float = 0.975f
 ): Modifier = composed {
     val pressed by interactionSource.collectIsPressedAsState()
+    val motion = LocalMotionConfig.current
+    val targetScale = motion.deformScale(pressedScale)
     val scaleState = animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 620f),
+        targetValue = if (pressed) targetScale else 1f,
+        animationSpec = motion.jellySpring(520f),
         label = "press scale"
     )
     graphicsLayer {

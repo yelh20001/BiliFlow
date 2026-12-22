@@ -169,6 +169,6 @@ private fun RefinedNavigationGlass(haze: HazeState, height: Dp, modifier: Modifi
     Box(
         modifier.liquidOpticalRefraction(
             cornerRadius = height / 2, config = config, bezelWidth = 15.dp, maxDisplacement = 18.dp
-        ).hazeEffect(haze, liquidGlassStyle(config)) { inputScale = HazeInputScale.Fixed(0.66f) }
+        ).hazeEffect(haze, liquidGlassStyle(config)) { inputScale = glassHazeInputScale(config.blurDp) }
     )
 }
